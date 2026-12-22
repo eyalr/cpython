@@ -1,6 +1,5 @@
 """Implementation of JSONEncoder
 """
-import re
 
 try:
     from _json import encode_basestring_ascii as c_encode_basestring_ascii
@@ -15,22 +14,48 @@ try:
 except ImportError:
     c_make_encoder = None
 
-ESCAPE = re.compile(r'[\x00-\x1f\\"\b\f\n\r\t]')
-ESCAPE_ASCII = re.compile(r'([\\"]|[^\ -~])')
-HAS_UTF8 = re.compile(b'[\x80-\xff]')
+if c_make_encoder is None:
+    from .scanner import ESCAPE, ESCAPE_ASCII
+else:
+    lazy from .scanner import ESCAPE, ESCAPE_ASCII
+
+# Use literal escape strings so the compiler stores them in co_consts.
 ESCAPE_DCT = {
     '\\': '\\\\',
     '"': '\\"',
-    '\b': '\\b',
-    '\f': '\\f',
-    '\n': '\\n',
-    '\r': '\\r',
+    '\x00': '\\u0000',
+    '\x01': '\\u0001',
+    '\x02': '\\u0002',
+    '\x03': '\\u0003',
+    '\x04': '\\u0004',
+    '\x05': '\\u0005',
+    '\x06': '\\u0006',
+    '\x07': '\\u0007',
+    '\x08': '\\b',
     '\t': '\\t',
+    '\n': '\\n',
+    '\x0b': '\\u000b',
+    '\x0c': '\\f',
+    '\r': '\\r',
+    '\x0e': '\\u000e',
+    '\x0f': '\\u000f',
+    '\x10': '\\u0010',
+    '\x11': '\\u0011',
+    '\x12': '\\u0012',
+    '\x13': '\\u0013',
+    '\x14': '\\u0014',
+    '\x15': '\\u0015',
+    '\x16': '\\u0016',
+    '\x17': '\\u0017',
+    '\x18': '\\u0018',
+    '\x19': '\\u0019',
+    '\x1a': '\\u001a',
+    '\x1b': '\\u001b',
+    '\x1c': '\\u001c',
+    '\x1d': '\\u001d',
+    '\x1e': '\\u001e',
+    '\x1f': '\\u001f',
 }
-for i in range(0x20):
-    ESCAPE_DCT.setdefault(chr(i), '\\u{0:04x}'.format(i))
-    #ESCAPE_DCT.setdefault(chr(i), '\\u%04x' % (i,))
-del i
 
 INFINITY = float('inf')
 

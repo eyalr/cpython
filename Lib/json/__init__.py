@@ -102,6 +102,8 @@ __all__ = [
 
 # Original author: Bob Ippolito <bob@redivi.com>
 
+# The Python scanner is also available as json.scanner.
+lazy from . import scanner
 from .decoder import JSONDecoder, JSONDecodeError
 from .encoder import JSONEncoder
 import codecs

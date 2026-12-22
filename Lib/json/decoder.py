@@ -1,16 +1,11 @@
 """Implementation of JSONDecoder
 """
-import re
-
-from json import scanner
 try:
     from _json import scanstring as c_scanstring
 except ImportError:
     c_scanstring = None
 
 __all__ = ['JSONDecoder', 'JSONDecodeError']
-
-FLAGS = re.VERBOSE | re.MULTILINE | re.DOTALL
 
 NaN = float('nan')
 PosInf = float('inf')
@@ -50,14 +45,31 @@ _CONSTANTS = frozendict({
 })
 
 
-HEXDIGITS = re.compile(r'[0-9A-Fa-f]{4}', FLAGS)
-STRINGCHUNK = re.compile(r'(.*?)(["\\\x00-\x1f])', FLAGS)
 BACKSLASH = {
     '"': '"', '\\': '\\', '/': '/',
     'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t',
 }
 
-def _decode_uXXXX(s, pos, _m=HEXDIGITS.match):
+# Keep the bound match methods on the pure Python path. On the accelerated
+# path these patterns need only be resolved for direct calls to the helpers.
+try:
+    from _json import _skip_whitespace, make_scanner
+except ImportError:
+    _skip_whitespace = None
+
+if _skip_whitespace is None:
+    from .scanner import HEXDIGITS, STRINGCHUNK, WHITESPACE, make_scanner
+    _whitespace_match = WHITESPACE.match
+    _hex_match = HEXDIGITS.match
+    _chunk_match = STRINGCHUNK.match
+else:
+    lazy from .scanner import HEXDIGITS, STRINGCHUNK, WHITESPACE
+    _whitespace_match = _hex_match = _chunk_match = None
+
+
+def _decode_uXXXX(s, pos, _m=_hex_match):
+    if _m is None:
+        _m = HEXDIGITS.match
     esc = _m(s, pos + 1)
     if esc is not None:
         try:
@@ -67,8 +79,7 @@ def _decode_uXXXX(s, pos, _m=HEXDIGITS.match):
     msg = "Invalid \\uXXXX escape"
     raise JSONDecodeError(msg, s, pos)
 
-def py_scanstring(s, end, strict=True,
-        _b=BACKSLASH, _m=STRINGCHUNK.match):
+def py_scanstring(s, end, strict=True, _b=BACKSLASH, _m=_chunk_match):
     """Scan the string s for a JSON string. End is the index of the
     character in s after the quote that started the JSON string.
     Unescapes all valid JSON string escape sequences and raises ValueError
@@ -77,6 +88,8 @@ def py_scanstring(s, end, strict=True,
 
     Returns a tuple of the decoded string and the index of the character in s
     after the end quote."""
+    if _m is None:
+        _m = STRINGCHUNK.match
     chunks = []
     _append = chunks.append
     begin = end - 1
@@ -130,12 +143,13 @@ def py_scanstring(s, end, strict=True,
 # Use speedup if available
 scanstring = c_scanstring or py_scanstring
 
-WHITESPACE = re.compile(r'[ \t\n\r]*', FLAGS)
 WHITESPACE_STR = ' \t\n\r'
 
 
 def JSONObject(s_and_end, strict, scan_once, object_hook, object_pairs_hook,
-               memo=None, _w=WHITESPACE.match, _ws=WHITESPACE_STR):
+               memo=None, _w=_whitespace_match, _ws=WHITESPACE_STR):
+    if _w is None:
+        _w = WHITESPACE.match
     s, end = s_and_end
     pairs = []
     pairs_append = pairs.append
@@ -218,7 +232,10 @@ def JSONObject(s_and_end, strict, scan_once, object_hook, object_pairs_hook,
         pairs = object_hook(pairs)
     return pairs, end
 
-def JSONArray(s_and_end, scan_once, array_hook, _w=WHITESPACE.match, _ws=WHITESPACE_STR):
+def JSONArray(s_and_end, scan_once, array_hook,
+              _w=_whitespace_match, _ws=WHITESPACE_STR):
+    if _w is None:
+        _w = WHITESPACE.match
     s, end = s_and_end
     values = []
     nextchar = s[end:end + 1]
@@ -347,16 +364,20 @@ class JSONDecoder(object):
         self.parse_array = JSONArray
         self.parse_string = scanstring
         self.memo = {}
-        self.scan_once = scanner.make_scanner(self)
+        self.scan_once = make_scanner(self)
 
 
-    def decode(self, s, _w=WHITESPACE.match):
+    def decode(self, s, _w=_whitespace_match):
         """Return the Python representation of ``s`` (a ``str`` instance
         containing a JSON document).
 
         """
-        obj, end = self.raw_decode(s, idx=_w(s, 0).end())
-        end = _w(s, end).end()
+        if _w is None:
+            obj, end = self.raw_decode(s, idx=_skip_whitespace(s, 0))
+            end = _skip_whitespace(s, end)
+        else:
+            obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+            end = _w(s, end).end()
         if end != len(s):
             raise JSONDecodeError("Extra data", s, end)
         return obj

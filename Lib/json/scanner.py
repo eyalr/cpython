@@ -8,9 +8,14 @@ except ImportError:
 
 __all__ = ['make_scanner']
 
+HEXDIGITS = re.compile(r'[0-9A-Fa-f]{4}')
+STRINGCHUNK = re.compile(r'(.*?)(["\\\x00-\x1f])', re.DOTALL)
+WHITESPACE = re.compile(r'[ \t\n\r]*')
 NUMBER_RE = re.compile(
-    r'(-?(?:0|[1-9][0-9]*))(\.[0-9]+)?([eE][-+]?[0-9]+)?',
-    (re.VERBOSE | re.MULTILINE | re.DOTALL))
+    r'(-?(?:0|[1-9][0-9]*))(\.[0-9]+)?([eE][-+]?[0-9]+)?')
+
+ESCAPE = re.compile(r'[\x00-\x1f\\"\b\f\n\r\t]')
+ESCAPE_ASCII = re.compile(r'([\\"]|[^\ -~])')
 
 def py_make_scanner(context):
     parse_object = context.parse_object
