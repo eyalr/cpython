@@ -210,6 +210,9 @@ intern_strings(PyObject *tuple)
 static int
 intern_constants(PyObject *tuple, int *modified)
 {
+#ifndef Py_GIL_DISABLED
+    bool untrack = PyTuple_CheckExact(tuple) && _PyObject_GC_IS_TRACKED(tuple);
+#endif
     PyInterpreterState *interp = _PyInterpreterState_GET();
     for (Py_ssize_t i = PyTuple_GET_SIZE(tuple); --i >= 0; ) {
         PyObject *v = PyTuple_GET_ITEM(tuple, i);
@@ -306,8 +309,20 @@ intern_constants(PyObject *tuple, int *modified)
                 }
             }
         }
+#else
+        // Nested code objects are complete before their parent. An
+        // untracked code object cannot acquire new GC edges.
+        if (untrack && _PyObject_GC_MAY_BE_TRACKED(v) &&
+            !(PyCode_Check(v) && !_PyObject_GC_IS_TRACKED(v))) {
+            untrack = false;
+        }
 #endif
     }
+#ifndef Py_GIL_DISABLED
+    if (untrack && _PyObject_GC_IS_TRACKED(tuple)) {
+        _PyObject_GC_UNTRACK(tuple);
+    }
+#endif
     return 0;
 }
 
@@ -755,7 +770,14 @@ _PyCode_New(struct _PyCodeConstructor *con)
 #ifdef Py_GIL_DISABLED
     co->_co_unique_id = _PyObject_AssignUniqueId((PyObject *)co);
 #endif
-    _PyObject_GC_TRACK(co);
+    // code_traverse only visits co_consts. An untracked exact tuple
+    // cannot acquire new references once the code object owns it.
+#ifndef Py_GIL_DISABLED
+    if (_PyObject_GC_MAY_BE_TRACKED(co->co_consts))
+#endif
+    {
+        _PyObject_GC_TRACK(co);
+    }
     Py_XDECREF(replacement_locations);
     return co;
 }

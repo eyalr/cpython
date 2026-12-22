@@ -406,7 +406,18 @@ insert_weakref(PyWeakReference *newref, PyWeakReference **list)
 static PyWeakReference *
 allocate_weakref(PyTypeObject *type, PyObject *obj, PyObject *callback)
 {
-    PyWeakReference *newref = (PyWeakReference *) type->tp_alloc(type, 0);
+    PyWeakReference *newref;
+#ifndef Py_GIL_DISABLED
+    // Exact weak references without a callback have no strong edges.
+    // Subclasses may have additional references or a custom allocator.
+    if (callback == NULL && type == &_PyWeakref_RefType) {
+        newref = (PyWeakReference *)_PyType_AllocNoTrack(type, 0);
+    }
+    else
+#endif
+    {
+        newref = (PyWeakReference *)type->tp_alloc(type, 0);
+    }
     if (newref == NULL) {
         return NULL;
     }
