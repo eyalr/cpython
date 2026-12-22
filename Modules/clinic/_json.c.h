@@ -8,6 +8,48 @@ preserve
 #endif
 #include "pycore_modsupport.h"    // _PyArg_CheckPositional()
 
+PyDoc_STRVAR(py_skip_whitespace__doc__,
+"_skip_whitespace($module, s, pos, /)\n"
+"--\n"
+"\n"
+"Return the end of the run of JSON whitespace starting at pos.");
+
+#define PY_SKIP_WHITESPACE_METHODDEF    \
+    {"_skip_whitespace", _PyCFunction_CAST(py_skip_whitespace), METH_FASTCALL, py_skip_whitespace__doc__},
+
+static Py_ssize_t
+py_skip_whitespace_impl(PyObject *module, PyObject *s, Py_ssize_t pos);
+
+static PyObject *
+py_skip_whitespace(PyObject *module, PyObject *const *args, Py_ssize_t nargs)
+{
+    PyObject *return_value = NULL;
+    PyObject *s;
+    Py_ssize_t pos;
+    Py_ssize_t _return_value;
+
+    if (!_PyArg_CheckPositional("_skip_whitespace", nargs, 2, 2)) {
+        goto exit;
+    }
+    if (!PyUnicode_Check(args[0])) {
+        _PyArg_BadArgument("_skip_whitespace", "argument 1", "str", args[0]);
+        goto exit;
+    }
+    s = args[0];
+    pos = PyNumber_AsSsize_t(args[1], PyExc_OverflowError);
+    if (pos == -1 && PyErr_Occurred()) {
+        goto exit;
+    }
+    _return_value = py_skip_whitespace_impl(module, s, pos);
+    if ((_return_value == -1) && PyErr_Occurred()) {
+        goto exit;
+    }
+    return_value = PyLong_FromSsize_t(_return_value);
+
+exit:
+    return return_value;
+}
+
 PyDoc_STRVAR(py_scanstring__doc__,
 "scanstring($module, pystr, end, strict=True, /)\n"
 "--\n"
@@ -272,4 +314,4 @@ encoder_vectorcall(PyObject *type, PyObject *const *args,
 exit:
     return return_value;
 }
-/*[clinic end generated code: output=3a326450e85b6c12 input=a9049054013a1b77]*/
+/*[clinic end generated code: output=c8a95592db3969ca input=a9049054013a1b77]*/
