@@ -3483,6 +3483,26 @@ class ExternalTests(unittest.TestCase):
 
 
 class TestModule(unittest.TestCase):
+    @cpython_only
+    def test_template_cache_imports(self):
+        from test.support.import_helper import ensure_lazy_imports
+        ensure_lazy_imports(
+            "re", {"functools", "re._dis"},
+            additional_code=r"""
+assert re.search('a', 'aa')
+assert re.sub('(a)', r'<\1>', 'a') == '<a>'
+re.purge()
+""")
+
+    @cpython_only
+    def test_template_cache_purge(self):
+        re.purge()
+        self.addCleanup(re.purge)
+        re.sub('(a)', r'<\1>', 'a')
+        self.assertEqual(re._compile_template.cache_info().currsize, 1)
+        re.purge()
+        self.assertEqual(re._compile_template.cache_info().currsize, 0)
+
     def test_deprecated_module_attributes(self):
         support.check_deprecated_module_attributes(
             self, re, "__version__", remove=(3, 20),
