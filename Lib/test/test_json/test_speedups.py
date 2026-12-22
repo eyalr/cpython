@@ -8,6 +8,23 @@ class BadBool:
 
 
 class TestSpeedups(CTest):
+    def test_lazy_patterns(self):
+        from test.support.import_helper import ensure_lazy_imports
+        ensure_lazy_imports(
+            "json", {"re", "json.scanner"},
+            additional_code="assert json.loads(' ' + json.dumps([42]) + ' ') == [42]")
+
+    def test_skip_whitespace(self):
+        from _json import _skip_whitespace
+        for c in ("a", "é", "α", "🐍"):
+            s = c + " \n\t\r" + c
+            self.assertEqual(_skip_whitespace(s, -1), 0)
+            self.assertEqual(_skip_whitespace(s, 1), 5)
+            self.assertEqual(_skip_whitespace(s, 10), len(s))
+        for c in ("\f", "\v", "\u00a0", "\u2003", "\x00"):
+            self.assertEqual(_skip_whitespace(c, 0), 0)
+        self.assertRaises(TypeError, _skip_whitespace, b" ", 0)
+
     def test_scanstring(self):
         self.assertEqual(self.json.decoder.scanstring.__module__, "_json")
         self.assertIs(self.json.decoder.scanstring, self.json.decoder.c_scanstring)
