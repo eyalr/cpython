@@ -645,6 +645,29 @@ bail:
 }
 
 /*[clinic input]
+_json._skip_whitespace as py_skip_whitespace -> Py_ssize_t
+    s: unicode
+    pos: Py_ssize_t
+    /
+
+Return the end of the run of JSON whitespace starting at pos.
+[clinic start generated code]*/
+
+static Py_ssize_t
+py_skip_whitespace_impl(PyObject *module, PyObject *s, Py_ssize_t pos)
+/*[clinic end generated code: output=cb2115e8a1889007 input=9916cefe36d805b6]*/
+{
+    Py_ssize_t len = PyUnicode_GET_LENGTH(s);
+    pos = Py_MIN(Py_MAX(pos, 0), len);
+    int kind = PyUnicode_KIND(s);
+    const void *data = PyUnicode_DATA(s);
+    while (pos < len && IS_WHITESPACE(PyUnicode_READ(kind, data, pos))) {
+        pos++;
+    }
+    return pos;
+}
+
+/*[clinic input]
 _json.scanstring as py_scanstring
     pystr: unicode
     end: Py_ssize_t
@@ -2105,6 +2128,7 @@ static PyType_Spec PyEncoderType_spec = {
 static PyMethodDef speedups_methods[] = {
     PY_ENCODE_BASESTRING_ASCII_METHODDEF
     PY_ENCODE_BASESTRING_METHODDEF
+    PY_SKIP_WHITESPACE_METHODDEF
     PY_SCANSTRING_METHODDEF
     {NULL, NULL, 0, NULL}
 };
