@@ -125,7 +125,6 @@ backward compatibility.
 
 import enum
 from . import _compiler, _parser
-import functools
 import _sre
 
 
@@ -373,10 +372,24 @@ def _compile(pattern, flags):
     _cache2[key] = p
     return p
 
-@functools.lru_cache(_MAXCACHE)
 def _compile_template(pattern, repl):
     # internal: compile replacement pattern
     return _sre.template(pattern, _parser.parse_template(repl, pattern))
+
+# Importing functools for this cache would also load collections.
+# Keep cache_info() compatible by deferring its named tuple type.
+try:
+    from _functools import _lru_cache_wrapper
+except ImportError:
+    from functools import lru_cache
+    _compile_template = lru_cache(_MAXCACHE)(_compile_template)
+else:
+    def _cache_info(*args):
+        from functools import _CacheInfo
+        return _CacheInfo(*args)
+
+    _compile_template = _lru_cache_wrapper(
+        _compile_template, _MAXCACHE, False, _cache_info)
 
 # register myself for pickling
 
