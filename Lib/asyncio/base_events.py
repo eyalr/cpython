@@ -33,18 +33,13 @@ import warnings
 import weakref
 import inspect
 
-try:
-    import ssl
-except ImportError:  # pragma: no cover
-    ssl = None
-
 from . import constants
 from . import coroutines
 from . import events
 from . import exceptions
 from . import futures
 from . import protocols
-from . import sslproto
+lazy from . import sslproto
 from . import staggered
 from . import tasks
 from . import timeouts
@@ -214,6 +209,7 @@ else:
 
 
 def _check_ssl_socket(sock):
+    ssl = sslproto.ssl
     if ssl is not None and isinstance(sock, ssl.SSLSocket):
         raise TypeError("Socket cannot be of type SSLSocket")
 
@@ -1387,6 +1383,7 @@ class BaseEventLoop(events.AbstractEventLoop):
         Return a new transport that *protocol* should start using
         immediately.
         """
+        ssl = sslproto.ssl
         if ssl is None:
             raise RuntimeError('Python ssl module is not available')
 

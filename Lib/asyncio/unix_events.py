@@ -22,7 +22,7 @@ from . import events
 from . import exceptions
 from . import futures
 from . import selector_events
-from . import sslproto
+lazy from . import sslproto
 from . import tasks
 from . import transports
 from .log import logger

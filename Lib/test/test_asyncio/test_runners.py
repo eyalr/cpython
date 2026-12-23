@@ -8,6 +8,7 @@ import threading
 import unittest
 import weakref
 from test import support
+from test.support import import_helper
 from test.test_asyncio import utils as test_utils
 from unittest import mock
 from unittest.mock import patch
@@ -61,6 +62,13 @@ class BaseTest(unittest.TestCase):
 
 
 class RunTests(BaseTest):
+
+    @support.requires_subprocess()
+    def test_no_ssl_import(self):
+        import_helper.ensure_lazy_imports(
+            "asyncio", {"ssl", "asyncio.sslproto"},
+            additional_code="asyncio.run(asyncio.sleep(0))\n",
+        )
 
     def test_asyncio_run_return(self):
         async def main():
