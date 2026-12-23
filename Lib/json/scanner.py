@@ -1,6 +1,7 @@
 """JSON token scanner
 """
-import re
+import _stdlib_re as _rx
+lazy import re
 try:
     from _json import make_scanner as c_make_scanner
 except ImportError:
@@ -8,9 +9,9 @@ except ImportError:
 
 __all__ = ['make_scanner']
 
-NUMBER_RE = re.compile(
+NUMBER_RE = _rx.compile(
     r'(-?(?:0|[1-9][0-9]*))(\.[0-9]+)?([eE][-+]?[0-9]+)?',
-    (re.VERBOSE | re.MULTILINE | re.DOTALL))
+    (_rx.VERBOSE | _rx.MULTILINE | _rx.DOTALL))
 
 def py_make_scanner(context):
     parse_object = context.parse_object

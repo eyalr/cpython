@@ -94,7 +94,7 @@ lazy import _colorize
 lazy import copy
 lazy import difflib
 lazy import re as _re
-lazy import shutil
+lazy import _terminal_size
 lazy import textwrap
 lazy import warnings
 lazy from gettext import gettext as _
@@ -190,7 +190,7 @@ class HelpFormatter(object):
     ):
         # default setting for width
         if width is None:
-            width = shutil.get_terminal_size().columns
+            width = _terminal_size.get_terminal_size().columns
             width -= 2
 
         self._prog = prog

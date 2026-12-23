@@ -30,7 +30,8 @@ import collections
 import functools
 from io import TextIOWrapper
 import itertools as _itertools
-import re
+import _stdlib_re as _rx
+lazy import re
 import sys
 from token import *
 from token import EXACT_TOKEN_TYPES
@@ -38,8 +39,8 @@ import _tokenize
 lazy import _colorize
 lazy import warnings
 
-cookie_re = re.compile(br'^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)', re.ASCII)
-blank_re = re.compile(br'^[ \t\f]*(?:[#\r\n]|$)', re.ASCII)
+cookie_re = _rx.compile(br'^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)', _rx.ASCII)
+blank_re = _rx.compile(br'^[ \t\f]*(?:[#\r\n]|$)', _rx.ASCII)
 
 import token
 __all__ = token.__all__ + ["tokenize", "generate_tokens", "detect_encoding",
@@ -123,7 +124,7 @@ String = group(StringPrefix + r"'[^\n'\\]*(?:\\.[^\n'\\]*)*'",
 # Sorting in reverse order puts the long operators before their prefixes.
 # Otherwise if = came before ==, == would get recognized as two instances
 # of =.
-Special = group(*map(re.escape, sorted(EXACT_TOKEN_TYPES, reverse=True)))
+Special = group(*map(_rx.escape, sorted(EXACT_TOKEN_TYPES, reverse=True)))
 Funny = group(r'\r?\n', Special)
 
 PlainToken = group(Number, Funny, String, Name)

@@ -7,7 +7,8 @@ import functools
 import math
 import numbers
 import operator
-import re
+import _stdlib_re as _rx
+lazy import re
 import sys
 
 __all__ = ['Fraction']
@@ -53,7 +54,7 @@ def _hash_algorithm(numerator, denominator):
     result = hash_ if numerator >= 0 else -hash_
     return -2 if result == -1 else result
 
-_RATIONAL_FORMAT = re.compile(r"""
+_RATIONAL_FORMAT = _rx.compile(r"""
     \A\s*+                                       # optional whitespace at the start,
     (?P<sign>[-+]?+)                             # an optional sign, then
     (?=\d|\.\d)                                  # lookahead for digit or .digit
@@ -65,7 +66,7 @@ _RATIONAL_FORMAT = re.compile(r"""
         (?:[eE](?P<exp>[-+]?+\d++(?:_\d++)*+))?+    # and optional exponent
     )
     \s*+\z                                       # and optional whitespace to finish
-""", re.VERBOSE)
+""", _rx.VERBOSE)
 
 
 # Helpers for formatting
@@ -139,7 +140,7 @@ def _round_to_figures(n, d, figures):
 
 
 # Pattern for matching non-float-style format specifications.
-_GENERAL_FORMAT_SPECIFICATION_MATCHER = re.compile(r"""
+_GENERAL_FORMAT_SPECIFICATION_MATCHER = _rx.compile(r"""
     (?:
         (?P<fill>.)?
         (?P<align>[<>=^])
@@ -152,12 +153,12 @@ _GENERAL_FORMAT_SPECIFICATION_MATCHER = re.compile(r"""
     # to interpret it.
     (?P<minimumwidth>0|[1-9][0-9]*)?
     (?P<thousands_sep>[,_])?
-""", re.DOTALL | re.VERBOSE).fullmatch
+""", _rx.DOTALL | _rx.VERBOSE).fullmatch
 
 
 # Pattern for matching float-style format specifications;
 # supports 'e', 'E', 'f', 'F', 'g', 'G' and '%' presentation types.
-_FLOAT_FORMAT_SPECIFICATION_MATCHER = re.compile(r"""
+_FLOAT_FORMAT_SPECIFICATION_MATCHER = _rx.compile(r"""
     (?:
         (?P<fill>.)?
         (?P<align>[<>=^])
@@ -176,7 +177,7 @@ _FLOAT_FORMAT_SPECIFICATION_MATCHER = re.compile(r"""
         (?P<frac_separators>[,_])?
     )?
     (?P<presentation_type>[eEfFgG%])
-""", re.DOTALL | re.VERBOSE).fullmatch
+""", _rx.DOTALL | _rx.VERBOSE).fullmatch
 
 
 class Fraction(numbers.Rational):

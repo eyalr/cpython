@@ -125,7 +125,6 @@ backward compatibility.
 
 import enum
 from . import _compiler, _parser
-import functools
 import _sre
 
 
@@ -314,8 +313,8 @@ def escape(pattern):
         pattern = str(pattern, 'latin1')
         return pattern.translate(_special_chars_map).encode('latin1')
 
-Pattern = type(_compiler.compile('', 0))
-Match = type(_compiler.compile('', 0).prefixmatch(''))
+Pattern = _sre.Pattern
+Match = _sre.Match
 
 # --------------------------------------------------------------------
 # internals
@@ -375,10 +374,25 @@ def _compile(pattern, flags):
     _cache2[key] = p
     return p
 
-@functools.lru_cache(_MAXCACHE)
 def _compile_template(pattern, repl):
     # internal: compile replacement pattern
     return _sre.template(pattern, _parser.parse_template(repl, pattern))
+
+# Template hits need only the C cache, not the collections machinery
+# used to construct the statistics named tuple.
+try:
+    from _functools import _lru_cache_wrapper
+except ImportError:
+    import functools
+    _compile_template = functools.lru_cache(_MAXCACHE)(_compile_template)
+else:
+    def _cache_info(*args):
+        from functools import _CacheInfo
+        return _CacheInfo(*args)
+
+    _compile_template = _lru_cache_wrapper(
+        _compile_template, _MAXCACHE, False, _cache_info)
+
 
 # register myself for pickling
 import copyreg

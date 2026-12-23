@@ -5,7 +5,9 @@
 # Copyright (C) 2002 Python Software Foundation.
 # Written by Greg Ward <gward@python.net>
 
-import re
+import _stdlib_re as _rx
+lazy import re
+from _textwrap import dedent, indent
 
 __all__ = ['TextWrapper', 'wrap', 'fill', 'dedent', 'indent', 'shorten']
 
@@ -73,9 +75,9 @@ class TextWrapper:
     # (after stripping out empty strings).
     word_punct = r'[\w!"\'&.,?]'
     letter = r'[\w--\d]'
-    whitespace = r'[%s]' % re.escape(_whitespace)
+    whitespace = r'[%s]' % _rx.escape(_whitespace)
     nowhitespace = '[^' + whitespace[1:]
-    wordsep_re = re.compile(r'''
+    wordsep_re = _rx.compile(r'''
         ( # any whitespace
           %(ws)s+
         | # em-dash between words
@@ -92,19 +94,19 @@ class TextWrapper:
             )
         )''' % {'wp': word_punct, 'lt': letter,
                 'ws': whitespace, 'nws': nowhitespace},
-        re.VERBOSE)
+        _rx.VERBOSE)
     del word_punct, letter, nowhitespace
 
     # This less funky little regex just split on recognized spaces. E.g.
     #   "Hello there -- you goof-ball, use the -b option!"
     # splits into
     #   Hello/ /there/ /--/ /you/ /goof-ball,/ /use/ /the/ /-b/ /option!/
-    wordsep_simple_re = re.compile(r'(%s+)' % whitespace)
+    wordsep_simple_re = _rx.compile(r'(%s+)' % whitespace)
     del whitespace
 
     # XXX this is not locale- or charset-aware -- string.lowercase
     # is US-ASCII only (and therefore English-only)
-    sentence_end_re = re.compile(r'[a-z]'             # lowercase letter
+    sentence_end_re = _rx.compile(r'[a-z]'             # lowercase letter
                                  r'[\.\!\?]'          # sentence-ending punct.
                                  r'[\"\']?'           # optional end-of-quote
                                  r'\z')               # end of chunk
@@ -409,64 +411,6 @@ def shorten(text, width, **kwargs):
     """
     w = TextWrapper(width=width, max_lines=1, **kwargs)
     return w.fill(' '.join(text.strip().split()))
-
-
-# -- Loosely related functionality -------------------------------------
-
-def dedent(text):
-    """Remove any common leading whitespace from every line in `text`.
-
-    This can be used to make triple-quoted strings line up with the left
-    edge of the display, while still presenting them in the source code
-    in indented form.
-
-    Note that tabs and spaces are both treated as whitespace, but they
-    are not equal: the lines "  hello" and "\\thello" are
-    considered to have no common leading whitespace.
-
-    Entirely blank lines are normalized to a newline character.
-    """
-    try:
-        lines = text.split('\n')
-    except (AttributeError, TypeError):
-        msg = f'expected str object, not {type(text).__qualname__!r}'
-        raise TypeError(msg) from None
-
-    # Get length of leading whitespace, inspired by ``os.path.commonprefix()``.
-    non_blank_lines = [l for l in lines if l and not l.isspace()]
-    l1 = min(non_blank_lines, default='')
-    l2 = max(non_blank_lines, default='')
-    margin = 0
-    for margin, c in enumerate(l1):
-        if c != l2[margin] or c not in ' \t':
-            break
-
-    return '\n'.join([l[margin:] if not l.isspace() else '' for l in lines])
-
-
-def indent(text, prefix, predicate=None):
-    """Adds 'prefix' to the beginning of selected lines in 'text'.
-
-    If 'predicate' is provided, 'prefix' will only be added to the lines
-    where 'predicate(line)' is True. If 'predicate' is not provided,
-    it will default to adding 'prefix' to all non-empty lines that do not
-    consist solely of whitespace characters.
-    """
-    prefixed_lines = []
-    if predicate is None:
-        # str.splitlines(keepends=True) doesn't produce the empty string,
-        # so we need to use `str.isspace()` rather than a truth test.
-        # Inlining the predicate leads to a ~30% performance improvement.
-        for line in text.splitlines(True):
-            if not line.isspace():
-                prefixed_lines.append(prefix)
-            prefixed_lines.append(line)
-    else:
-        for line in text.splitlines(True):
-            if predicate(line):
-                prefixed_lines.append(prefix)
-            prefixed_lines.append(line)
-    return ''.join(prefixed_lines)
 
 
 if __name__ == "__main__":

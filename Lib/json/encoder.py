@@ -1,6 +1,7 @@
 """Implementation of JSONEncoder
 """
-import re
+import _stdlib_re as _rx
+lazy import re
 
 try:
     from _json import encode_basestring_ascii as c_encode_basestring_ascii
@@ -15,9 +16,9 @@ try:
 except ImportError:
     c_make_encoder = None
 
-ESCAPE = re.compile(r'[\x00-\x1f\\"\b\f\n\r\t]')
-ESCAPE_ASCII = re.compile(r'([\\"]|[^\ -~])')
-HAS_UTF8 = re.compile(b'[\x80-\xff]')
+ESCAPE = _rx.compile(r'[\x00-\x1f\\"\b\f\n\r\t]')
+ESCAPE_ASCII = _rx.compile(r'([\\"]|[^\ -~])')
+HAS_UTF8 = _rx.compile(b'[\x80-\xff]')
 ESCAPE_DCT = {
     '\\': '\\\\',
     '"': '\\"',
