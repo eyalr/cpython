@@ -1,0 +1,144 @@
+diff --git a/Lib/importlib/_bootstrap_external.py b/Lib/importlib/_bootstrap_external.py
+index cb7b32a..d446508 100644
+--- a/Lib/importlib/_bootstrap_external.py
++++ b/Lib/importlib/_bootstrap_external.py
+@@ -440,6 +440,8 @@ def _classify_pyc(data, name, exc_details):
+         raise EOFError(message)
+     flags = _unpack_uint32(data[4:8])
+     # Only the first two flags are defined.
++    if flags & 0x40000000 and 'defer_bodies' in sys._xoptions:
++        flags &= ~0x40000000
+     if flags & ~0b11:
+         message = f'invalid flags {flags!r} in {name!r}'
+         raise ImportError(message, **exc_details)
+diff --git a/Objects/funcobject.c b/Objects/funcobject.c
+index 9dcde82..4cd83b8 100644
+--- a/Objects/funcobject.c
++++ b/Objects/funcobject.c
+@@ -1,6 +1,11 @@
+ /* Function object implementation */
+
+ #include "Python.h"
++#include "marshal.h"
++#include <zlib.h>
++#define CO_PACKED 0x10000000
++static PyObject *unpack_call(PyObject *, PyObject *const *, size_t, PyObject *);
++
+ #include "pycore_code.h"          // _PyCode_VerifyStateless()
+ #include "pycore_dict.h"          // _Py_INCREF_DICT()
+ #include "pycore_function.h"      // _PyFunction_Vectorcall
+@@ -222,7 +227,7 @@ PyFunction_NewWithQualName(PyObject *code, PyObject *globals, PyObject *qualname
+     op->func_annotations = NULL;
+     op->func_annotate = NULL;
+     op->func_typeparams = NULL;
+-    op->vectorcall = _PyFunction_Vectorcall;
++    op->vectorcall = (code_obj->co_flags & CO_PACKED) ? unpack_call : _PyFunction_Vectorcall;
+     op->func_version = FUNC_VERSION_UNSET;
+     if (((code_obj->co_flags & CO_NESTED) == 0) ||
+         (code_obj->co_flags & CO_METHOD)) {
+@@ -376,6 +381,75 @@ PyFunction_New(PyObject *code, PyObject *globals)
+     return PyFunction_NewWithQualName(code, globals, NULL);
+ }
+
++/* Research build only. Prepared caches contain an independent stream
++   for each deferred function. Never use them with untrusted inputs. */
++static int
++unpack_func(PyFunctionObject *f)
++{
++    if (f->vectorcall != unpack_call) {
++        return 0;
++    }
++    PyCodeObject *stub = (PyCodeObject *)Py_NewRef(f->func_code);
++    PyObject *payload = PyTuple_GetItem(stub->co_consts, 1);
++    if (!payload || !PyBytes_CheckExact(payload) || PyBytes_GET_SIZE(payload) < 5) {
++        Py_DECREF(stub);
++        PyErr_SetString(PyExc_ValueError, "bad deferred function");
++        return -1;
++    }
++    char *src = PyBytes_AS_STRING(payload);
++    uint32_t n;
++    memcpy(&n, src, 4);
++    uLongf len = n;
++    PyObject *code = NULL;
++    if (n == 0) {
++        code = PyMarshal_ReadObjectFromString(src+4, PyBytes_GET_SIZE(payload)-4);
++    }
++    else if (n <= (1u<<24)) {
++        char *buf = PyMem_Malloc(n);
++        if (!buf) {
++            PyErr_NoMemory();
++        }
++        else {
++            if (uncompress((Bytef *)buf, &len, (Bytef *)src+4,
++                           PyBytes_GET_SIZE(payload)-4) == Z_OK && len == n) {
++                code = PyMarshal_ReadObjectFromString(buf, n);
++            }
++            PyMem_Free(buf);
++        }
++    }
++    if (!code || !PyCode_Check(code) ||
++        ((PyCodeObject *)code)->co_nfreevars != stub->co_nfreevars ||
++        ((PyCodeObject *)code)->co_flags != (stub->co_flags & ~CO_PACKED)) {
++        Py_XDECREF(code);
++        Py_DECREF(stub);
++        if (!PyErr_Occurred()) {
++            PyErr_SetString(PyExc_ValueError, "invalid deferred payload");
++        }
++        return -1;
++    }
++    if (f->func_code == (PyObject *)stub && f->vectorcall == unpack_call) {
++        func_clear_version(_PyInterpreterState_GET(), f);
++        f->vectorcall = _PyFunction_Vectorcall;
++        Py_SETREF(f->func_code, code);
++        _PyFunction_SetVersion(f, ((PyCodeObject *)code)->co_version);
++    }
++    else {
++        Py_DECREF(code);
++    }
++    Py_DECREF(stub);
++    return 0;
++}
++
++static PyObject *
++unpack_call(PyObject *self, PyObject *const *args, size_t nargsf, PyObject *kw)
++{
++    PyFunctionObject *f = (PyFunctionObject *)self;
++    if (unpack_func(f) < 0) {
++        return NULL;
++    }
++    return f->vectorcall(self, args, nargsf, kw);
++}
++
+ PyObject *
+ PyFunction_GetCode(PyObject *op)
+ {
+@@ -383,6 +457,9 @@ PyFunction_GetCode(PyObject *op)
+         PyErr_BadInternalCall();
+         return NULL;
+     }
++    if (unpack_func((PyFunctionObject *)op) < 0) {
++        return NULL;
++    }
+     return ((PyFunctionObject *) op) -> func_code;
+ }
+
+@@ -675,6 +752,9 @@ func_get_code(PyObject *self, void *Py_UNUSED(ignored))
+         return NULL;
+     }
+
++    if (unpack_func(op) < 0) {
++        return NULL;
++    }
+     return Py_NewRef(op->func_code);
+ }
+
+@@ -726,6 +806,9 @@ func_set_code(PyObject *self, PyObject *value, void *Py_UNUSED(ignored))
+     _PyEval_StopTheWorld(interp);
+     func_clear_version(interp, op);
+     PyObject *old_code = op->func_code;
++    if (op->vectorcall == unpack_call) {
++        op->vectorcall = _PyFunction_Vectorcall;
++    }
+     op->func_code = Py_NewRef(value);
+     _PyEval_StartTheWorld(interp);
+     Py_XDECREF(old_code);
