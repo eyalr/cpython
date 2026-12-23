@@ -1033,7 +1033,12 @@ def _freeze_plan(builder, fields, std_fields, options, hash_action):
 def _use_plan(cls, fields, globals, init, repr, eq, order, unsafe_hash,
               frozen, slots, explicit_hash, has_post_init):
     if type(cls) is not type and type(cls) is not abc.ABCMeta:
-        return None
+        # A concrete subclass of a protocol keeps its metaclass.
+        # Do not import typing on the decoration path.
+        typing = sys.modules.get('typing')
+        if (type(typing) is not types.ModuleType
+                or type(cls) is not type(vars(typing).get('Protocol'))):
+            return None
     code = _imp._prepared_factory('\0dc:' + cls.__name__)
     if code is None:
         return None

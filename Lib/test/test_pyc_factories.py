@@ -177,3 +177,23 @@ class B:
         for cls in A, B:
             with self.assertRaises(dataclasses.FrozenInstanceError):
                 cls().x = 0
+
+    def test_concrete_protocol_subclass(self):
+        from typing import Protocol
+
+        class Base(Protocol):
+            def size(self) -> int: ...
+
+        code = self.prepare("""
+from dataclasses import dataclass
+@dataclass(slots=True, frozen=True)
+class Item(Base):
+    n: int
+    def size(self):
+        return self.n
+""")
+        ns = dict(__name__=__name__, Base=Base)
+        with patch.object(dataclasses._FuncBuilder, '_source',
+                          side_effect=AssertionError):
+            exec(code, ns)
+        self.assertEqual(ns['Item'](2).size(), 2)
