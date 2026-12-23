@@ -10,12 +10,8 @@ import sys
 import textwrap
 import types
 import warnings
-import codeop
 import keyword
-import tokenize
 import io
-import importlib.util
-import pathlib
 
 from contextlib import suppress
 lazy import _colorize
@@ -1452,6 +1448,8 @@ class TracebackException:
         if len(error_code) > 1024:
             return
 
+        import codeop
+
         # If the original code doesn't raise SyntaxError, we can't validate
         # that a keyword replacement actually fixes anything
         try:
@@ -1461,6 +1459,7 @@ class TracebackException:
         else:
             return  # Original code compiles or is incomplete - can't validate fixes
 
+        import tokenize
         error_lines = error_code.splitlines()
         tokens = tokenize.generate_tokens(io.StringIO(error_code).readline)
         tokens_left_to_process = 10
@@ -1939,6 +1938,7 @@ def _compute_suggestion_error(exc_value, tb, wrong_name):
     elif isinstance(exc_value, ModuleNotFoundError):
         try:
             if parent_name := wrong_name.rpartition('.')[0]:
+                import importlib.util
                 parent = importlib.util.find_spec(parent_name)
             else:
                 parent = None
@@ -2096,6 +2096,7 @@ def _levenshtein_distance(a, b, max_cost):
 def _find_incompatible_extension_module(module_name):
     import importlib.machinery
     import importlib.resources.readers
+    import pathlib
 
     if not module_name or not importlib.machinery.EXTENSION_SUFFIXES:
         return

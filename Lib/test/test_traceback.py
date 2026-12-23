@@ -5683,7 +5683,9 @@ class TestLazyImportSuggestions(unittest.TestCase):
 class LazyImportTest(unittest.TestCase):
     @support.cpython_only
     def test_lazy_import(self):
-        ensure_lazy_imports("traceback", {"_colorize"})
+        ensure_lazy_imports(
+            "traceback", {"_colorize", "codeop", "tokenize", "pathlib"},
+        )
 
 
 if __name__ == "__main__":

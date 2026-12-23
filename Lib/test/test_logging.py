@@ -7727,6 +7727,28 @@ class MiscTestCase(unittest.TestCase):
 
 
 class TestModule(unittest.TestCase):
+    @support.cpython_only
+    def test_lazy_imports(self):
+        import_helper.ensure_lazy_imports(
+            "logging", {"string"},
+            additional_code="logging.basicConfig()\nlogging.warning('test')\n",
+        )
+
+    def test_lazy_validation(self):
+        code = textwrap.dedent("""
+            import logging
+            for style, fmt in (('%', '%(name)s'), ('{', '{name}'), ('$', '$name')):
+                formatter = logging.Formatter(fmt, style=style)
+                assert formatter.format(logging.makeLogRecord({'name': 'ok'})) == 'ok'
+                try:
+                    logging.Formatter('invalid', style=style)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError(style)
+        """)
+        assert_python_ok('-I', '-S', '-c', code)
+
     def test_deprecated_module_attributes(self):
         support.check_deprecated_module_attributes(
             self, logging, "__version__", "__date__", "__author__",
