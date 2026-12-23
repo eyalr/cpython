@@ -892,6 +892,18 @@ class OperatorTestCase:
         self.assertEqual(str(sig), '(obj, /)')
 
 
+class OperatorImportTests(unittest.TestCase):
+    @support.thread_unsafe("swaps _operator in sys.modules")
+    def test_incomplete_accelerator(self):
+        from types import ModuleType
+        partial = ModuleType('_operator')
+        partial.abs = abs
+        with support.swap_item(sys.modules, '_operator', partial):
+            module = import_helper.import_fresh_module('operator')
+        self.assertEqual(module.add(2, 3), 5)
+        self.assertIs(module.__add__, module.add)
+
+
 class PyOperatorTestCase(OperatorTestCase, unittest.TestCase):
     module = py_operator
 
