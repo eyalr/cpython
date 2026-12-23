@@ -144,7 +144,8 @@ def compile(file, cfile=None, dfile=None, doraise=False, optimize=-1,
         regex = 'pyc_regex' in sys._xoptions and b'.compile' in source_bytes
         factories = 'pyc_factories' in sys._xoptions and (
             b'namedtuple' in source_bytes or b'NamedTuple' in source_bytes
-            or b'dataclass' in source_bytes or b'TypedDict' in source_bytes)
+            or b'dataclass' in source_bytes or b'TypedDict' in source_bytes
+            or b'Enum' in source_bytes or b'Flag' in source_bytes)
         if (regex or factories) and sys.implementation.name == 'cpython':
             from _imp import _compile_with_candidates
             code, tree = _compile_with_candidates(source_bytes, dfile or file, optimize)

@@ -1,4 +1,5 @@
 import sys
+import _imp
 import builtins as bltns
 from types import MappingProxyType, DynamicClassAttribute
 
@@ -348,6 +349,7 @@ class EnumDict(dict):
         self._ignore = []
         self._auto_called = False
         self._cls_name = cls_name
+        self._prepared_members = ()
 
     def __setitem__(self, key, value):
         """
@@ -358,6 +360,16 @@ class EnumDict(dict):
 
         Single underscore (sunder) names are reserved.
         """
+        # Plain integer and string members cannot be descriptors or auto().
+        # Keep duplicate checks and the history used by later auto() calls.
+        if (type(self) is EnumDict and type(key) is str and key in self._prepared_members
+                and (type(value) is int or type(value) is str)
+                and key not in self._member_names and key not in self
+                and key not in self._ignore):
+            self._member_names[key] = None
+            self._last_values.append(value)
+            dict.__setitem__(self, key, value)
+            return
         if self._cls_name is not None and _is_private(self._cls_name, key):
             # do nothing, name will be a normal attribute
             pass
@@ -479,6 +491,10 @@ class EnumType(type):
         metacls._check_for_existing_members_(cls, bases)
         # create the namespace dict
         enum_dict = EnumDict(cls)
+        if type(cls) is str:
+            plan = _imp._prepared_factory('\0enum:' + cls)
+            if plan is not None:
+                enum_dict._prepared_members = plan.co_consts[-1]
         # inherit previous flags and _generate_next_value_ function
         member_type, first_enum = metacls._get_mixins_(cls, bases)
         if first_enum is not None:

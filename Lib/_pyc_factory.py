@@ -77,6 +77,24 @@ def _sources(tree, code):
     known = {}
     for stmt in tree.body:
         if isinstance(stmt, ast.ClassDef):
+            if len(stmt.bases) == 1:
+                base = _name(stmt.bases[0])
+                if base in ('Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag'):
+                    names = frozenset(
+                        s.targets[0].id for s in stmt.body
+                        if isinstance(s, ast.Assign) and len(s.targets) == 1
+                        and isinstance(s.targets[0], ast.Name)
+                        and not s.targets[0].id.startswith('_')
+                        and isinstance(s.value, ast.Constant)
+                        and type(s.value.value) in (int, str))
+                    if 4 <= len(names) <= 512:
+                        yield names, '\0enum:' + stmt.name
+                elif base == 'TypedDict':
+                    keys = tuple(s.target.id for s in stmt.body
+                                 if isinstance(s, ast.AnnAssign)
+                                 and isinstance(s.target, ast.Name))
+                    if 3 <= len(keys) <= 256:
+                        yield (keys, frozenset(keys)), '\0td:' + stmt.name
             fields = {f.target.id: f for f in stmt.body
                       if isinstance(f, ast.AnnAssign)
                       and isinstance(f.target, ast.Name)}
@@ -134,6 +152,12 @@ def prepare(code, tree, optimize):
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         for source, mode in _sources(tree, code):
+            if mode.startswith(('\0enum:', '\0td:')):
+                if len(entries) >= 128:
+                    break
+                template = compile('', '<class plan>', 'exec')
+                entries[mode] = template.replace(co_consts=(None, source))
+                continue
             plan = None
             key = source
             if mode.startswith('\0dc:'):

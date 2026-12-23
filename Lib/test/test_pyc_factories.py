@@ -197,3 +197,44 @@ class Item(Base):
                           side_effect=AssertionError):
             exec(code, ns)
         self.assertEqual(ns['Item'](2).size(), 2)
+
+    def test_enum_member_plan(self):
+        code = self.prepare("""
+from enum import Enum, auto
+class Mode(Enum):
+    _ignore_ = 'ignored'
+    ignored = 100
+    red = 1
+    crimson = 1
+    blue = 3
+    green = auto()
+""")
+        entries = iter(code.co_consts[-1])
+        plan = dict(zip(entries, entries))['\0enum:Mode']
+        self.assertEqual(plan.co_consts[-1],
+                         {'ignored', 'red', 'crimson', 'blue'})
+        ns = dict(__name__=__name__)
+        exec(code, ns)
+        mode = ns['Mode']
+        self.assertIs(mode.red, mode.crimson)
+        self.assertEqual(mode.green.value, 4)
+        self.assertNotIn('ignored', mode.__members__)
+
+    def test_typed_dict_plan_rechecks_annotations(self):
+        import typing
+        code = self.prepare("""
+from typing import TypedDict
+class Row(TypedDict):
+    x: T
+    y: int
+    z: bytes
+""")
+        entries = iter(code.co_consts[-1])
+        plan = dict(zip(entries, entries))['\0td:Row']
+        ns = dict(__name__=__name__, T=str)
+        exec(code, ns)
+        self.assertIs(ns['Row'].__required_keys__, plan.co_consts[-1][1])
+        ns['T'] = typing.NotRequired[str]
+        exec(code, ns)
+        self.assertEqual(ns['Row'].__optional_keys__, {'x'})
+        self.assertEqual(ns['Row'].__required_keys__, {'y', 'z'})

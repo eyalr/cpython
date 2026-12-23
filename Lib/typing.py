@@ -28,6 +28,7 @@ import functools
 import keyword
 import operator
 import sys
+import _imp
 import types
 from types import GenericAlias
 lazy import annotationlib
@@ -3221,49 +3222,63 @@ class _TypedDictMeta(type):
             n: _type_check(tp, msg, owner=tp_dict, module=tp_dict.__module__)
             for n, tp in own_annotations.items()
         }
-        required_keys = set()
-        optional_keys = set()
-        readonly_keys = set()
-        mutable_keys = set()
+        plan = None
+        if (len(own_checked_annotations) >= 3 and len(bases) == 1
+                and bases[0] is _TypedDict and type(name) is str
+                and type(total) is bool):
+            plan = _imp._prepared_factory('\0td:' + name)
+        if (plan is not None
+                and all(type(k) is str and type(t) is type
+                        for k, t in own_checked_annotations.items())
+                and tuple(own_checked_annotations) == plan.co_consts[-1][0]):
+            mutable_keys = plan.co_consts[-1][1]
+            readonly_keys = frozenset()
+            required_keys = mutable_keys if total else readonly_keys
+            optional_keys = readonly_keys if total else mutable_keys
+        else:
+            required_keys = set()
+            optional_keys = set()
+            readonly_keys = set()
+            mutable_keys = set()
 
-        for base in bases:
-            base_required = base.__dict__.get('__required_keys__', set())
-            required_keys |= base_required
-            optional_keys -= base_required
+            for base in bases:
+                base_required = base.__dict__.get('__required_keys__', set())
+                required_keys |= base_required
+                optional_keys -= base_required
 
-            base_optional = base.__dict__.get('__optional_keys__', set())
-            required_keys -= base_optional
-            optional_keys |= base_optional
+                base_optional = base.__dict__.get('__optional_keys__', set())
+                required_keys -= base_optional
+                optional_keys |= base_optional
 
-            readonly_keys.update(base.__dict__.get('__readonly_keys__', ()))
-            mutable_keys.update(base.__dict__.get('__mutable_keys__', ()))
+                readonly_keys.update(base.__dict__.get('__readonly_keys__', ()))
+                mutable_keys.update(base.__dict__.get('__mutable_keys__', ()))
 
-        for annotation_key, annotation_type in own_checked_annotations.items():
-            qualifiers = set(_get_typeddict_qualifiers(annotation_type))
-            if Required in qualifiers:
-                is_required = True
-            elif NotRequired in qualifiers:
-                is_required = False
-            else:
-                is_required = total
+            for annotation_key, annotation_type in own_checked_annotations.items():
+                qualifiers = set(_get_typeddict_qualifiers(annotation_type))
+                if Required in qualifiers:
+                    is_required = True
+                elif NotRequired in qualifiers:
+                    is_required = False
+                else:
+                    is_required = total
 
-            if is_required:
-                required_keys.add(annotation_key)
-                optional_keys.discard(annotation_key)
-            else:
-                optional_keys.add(annotation_key)
-                required_keys.discard(annotation_key)
+                if is_required:
+                    required_keys.add(annotation_key)
+                    optional_keys.discard(annotation_key)
+                else:
+                    optional_keys.add(annotation_key)
+                    required_keys.discard(annotation_key)
 
-            if ReadOnly in qualifiers:
-                if annotation_key in mutable_keys:
-                    raise TypeError(
-                        f"Cannot override mutable key {annotation_key!r}"
-                        " with read-only key"
-                    )
-                readonly_keys.add(annotation_key)
-            else:
-                mutable_keys.add(annotation_key)
-                readonly_keys.discard(annotation_key)
+                if ReadOnly in qualifiers:
+                    if annotation_key in mutable_keys:
+                        raise TypeError(
+                            f"Cannot override mutable key {annotation_key!r}"
+                            " with read-only key"
+                        )
+                    readonly_keys.add(annotation_key)
+                else:
+                    mutable_keys.add(annotation_key)
+                    readonly_keys.discard(annotation_key)
 
         assert required_keys.isdisjoint(optional_keys), (
             f"Required keys overlap with optional keys in {name}:"
