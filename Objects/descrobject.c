@@ -25,7 +25,7 @@ static void
 descr_dealloc(PyObject *self)
 {
     PyDescrObject *descr = (PyDescrObject *)self;
-    _PyObject_GC_UNTRACK(descr);
+    PyObject_GC_UnTrack(descr);
     Py_XDECREF(descr->d_type);
     Py_XDECREF(descr->d_name);
     Py_XDECREF(descr->d_qualname);
@@ -943,7 +943,18 @@ descr_new(PyTypeObject *descrtype, PyTypeObject *type, const char *name)
 {
     PyDescrObject *descr;
 
-    descr = (PyDescrObject *)PyType_GenericAlloc(descrtype, 0);
+    // descr_traverse visits only d_type. A static type cannot form a
+    // collectible cycle with its descriptors. Keep deferred references
+    // tracked in free-threaded builds.
+#ifndef Py_GIL_DISABLED
+    if (type != NULL && !(type->tp_flags & Py_TPFLAGS_HEAPTYPE)) {
+        descr = (PyDescrObject *)_PyType_AllocNoTrack(descrtype, 0);
+    }
+    else
+#endif
+    {
+        descr = (PyDescrObject *)PyType_GenericAlloc(descrtype, 0);
+    }
     if (descr != NULL) {
         _PyObject_SetDeferredRefcount((PyObject *)descr);
         descr->d_type = (PyTypeObject*)Py_XNewRef(type);
