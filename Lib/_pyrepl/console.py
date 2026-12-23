@@ -21,7 +21,7 @@ import os
 import _colorize
 
 from abc import ABC, abstractmethod
-import ast
+lazy import ast
 import code
 import linecache
 from dataclasses import dataclass

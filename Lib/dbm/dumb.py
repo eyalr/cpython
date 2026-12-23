@@ -19,7 +19,7 @@ is read when the database is opened, and some updates rewrite the whole index)
 
 """
 
-import ast as _ast
+lazy import ast as _ast
 import io as _io
 import os as _os
 import collections.abc

@@ -2713,7 +2713,25 @@ class TestAnnotationLib(unittest.TestCase):
         import_helper.ensure_lazy_imports(
             "annotationlib",
             {
+                "ast",
+                "_ast",
+                "_annotationlib_ast",
                 "typing",
                 "warnings",
             },
+            additional_code=(
+                "def f(x: int): pass\n"
+                "annotationlib.get_annotations(f)\n"
+            ),
         )
+
+    @support.cpython_only
+    def test_forced_eager_import(self):
+        from test.support.script_helper import assert_python_ok
+        assert_python_ok("-S", "-c", textwrap.dedent("""
+            import sys
+            sys.set_lazy_imports_filter(lambda *args: False)
+            import annotationlib as a
+            def f(x: Missing): pass
+            assert a.get_annotations(f, format=a.Format.STRING) == {"x": "Missing"}
+        """))

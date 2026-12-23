@@ -2,7 +2,7 @@ import sys
 import types
 import keyword
 import itertools
-import annotationlib
+lazy import annotationlib
 import abc
 from reprlib import recursive_repr
 lazy import copy

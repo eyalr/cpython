@@ -50,7 +50,7 @@ __all__ = ['help']
 #     the current directory is changed with os.chdir(), an incorrect
 #     path will be displayed.
 
-import ast
+lazy import ast
 import __future__
 import builtins
 import importlib._bootstrap
