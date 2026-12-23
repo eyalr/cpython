@@ -81,7 +81,10 @@ class UnsupportedOperationTest(unittest.TestCase):
 class LazyImportTest(unittest.TestCase):
     @cpython_only
     def test_lazy_import(self):
-        import_helper.ensure_lazy_imports("pathlib", {"glob", "shutil"})
+        import_helper.ensure_lazy_imports(
+            "pathlib", {"glob", "shutil", "operator"},
+            additional_code="pathlib.Path.cwd().stat()",
+        )
 
 
 #
