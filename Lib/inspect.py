@@ -146,7 +146,8 @@ import abc
 from annotationlib import Format, ForwardRef
 from annotationlib import get_annotations  # re-exported
 import ast
-import dis
+lazy import dis
+import _dis_common
 import collections.abc
 import enum
 import importlib.machinery
@@ -169,7 +170,7 @@ from _weakref import ref as make_weakref
 # Create constants for the compiler flags in Include/cpython/code.h
 # We try to get them from dis to avoid duplication
 mod_dict = globals()
-for k, v in dis.COMPILER_FLAG_NAMES.items():
+for k, v in _dis_common.COMPILER_FLAG_NAMES.items():
     mod_dict["CO_" + v] = k
 del k, v, mod_dict
 
@@ -1657,7 +1658,7 @@ def getframeinfo(frame, context=1):
         lines = index = None
 
     return Traceback(filename, lineno, frame.f_code.co_name, lines,
-                     index, positions=dis.Positions(*positions))
+                     index, positions=_dis_common.Positions(*positions))
 
 def getlineno(frame):
     """Get the line number from a frame object, allowing for optimization."""
