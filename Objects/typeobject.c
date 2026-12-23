@@ -12612,12 +12612,39 @@ _PyType_GetSlotWrapperNames(void)
 }
 
 
+#ifndef Py_GIL_DISABLED
+static int
+type_new_may_have_set_name(PyObject *dict)
+{
+    // Exact built-in methods and ordinary class metadata have no
+    // __set_name__. Do not invoke any user code before taking a snapshot.
+    Py_ssize_t pos = 0;
+    PyObject *attr;
+    while (PyDict_Next(dict, &pos, NULL, &attr)) {
+        PyTypeObject *tp = Py_TYPE(attr);
+        if (tp != &PyFunction_Type && tp != &PyUnicode_Type &&
+            tp != &PyLong_Type && tp != &PyTuple_Type &&
+            tp != &PyGetSetDescr_Type && tp != &PyMemberDescr_Type &&
+            tp != &PyStaticMethod_Type && tp != &PyClassMethod_Type &&
+            attr != Py_None) {
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
+
 /* Call __set_name__ on all attributes (including descriptors)
   in a newly generated type */
 static int
 type_new_set_names(PyTypeObject *type)
 {
     PyObject *dict = lookup_tp_dict(type);
+#ifndef Py_GIL_DISABLED
+    if (!type_new_may_have_set_name(dict)) {
+        return 0;
+    }
+#endif
     PyObject *names_to_set = PyDict_Copy(dict);
     if (names_to_set == NULL) {
         return -1;
