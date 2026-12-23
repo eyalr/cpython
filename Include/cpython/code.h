@@ -156,6 +156,9 @@ struct PyCodeObject _PyCode_DEF(1);
 /* The last constant holds optional regular expression programs. */
 #define CO_REGEX_PROGRAMS 0x10000000
 
+/* A table of prepared factory code precedes any regex programs. */
+#define CO_PREPARED_FACTORIES 0x20000000
+
 /* A function defined in class scope */
 #define CO_METHOD  0x8000000
 

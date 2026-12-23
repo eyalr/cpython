@@ -1,4 +1,5 @@
 import sys
+import _imp
 import types
 import keyword
 import itertools
@@ -468,7 +469,7 @@ class _FuncBuilder:
         # Compute the text of the entire function, add it to the text we're generating.
         self.src.append(f'{f' {decorator}\n' if decorator else ''} def {name}({args}):\n{body}')
 
-    def add_fns_to_class(self, cls):
+    def _source(self):
         # The source to all of the functions we're generating.
         fns_src = '\n'.join(self.src)
 
@@ -494,9 +495,13 @@ class _FuncBuilder:
         #   return f"cls(x={self.x!r},y={self.y!r})"
         # return __init__,__repr__
 
-        txt = f"def __create_fn__({local_vars}):\n{fns_src}\n return {return_names}"
+        return f"def __create_fn__({local_vars}):\n{fns_src}\n return {return_names}"
+
+
+    def add_fns_to_class(self, cls):
+        txt = self._source()
         ns = {}
-        exec(txt, self.globals, ns)
+        exec(_imp._prepared_factory(txt) or txt, self.globals, ns)
         fns = ns['__create_fn__'](**self.locals)
 
         # Now that we've generated the functions, assign them into cls.
@@ -1000,7 +1005,7 @@ _auto_docstring = _AutoDocstring()
 
 
 def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen,
-                   match_args, kw_only, slots, weakref_slot):
+                   match_args, kw_only, slots, weakref_slot, *, _source_only=False):
     # Now that dicts retain insertion order, there's no reason to use
     # an ordered dict.  I am leveraging that ordering here, because
     # derived class fields overwrite base class fields, but the order
@@ -1227,6 +1232,8 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen,
         cls.__hash__ = hash_action(cls, field_list, func_builder)
 
     # Generate the methods and add them to the class.
+    if _source_only:
+        return func_builder._source()
     func_builder.add_fns_to_class(cls)
 
     if not getattr(cls, '__doc__'):

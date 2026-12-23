@@ -1,6 +1,7 @@
 """Helpers for introspecting and wrapping annotations."""
 
 import ast
+import _imp
 import builtins
 import enum
 import keyword
@@ -276,7 +277,9 @@ class ForwardRef:
             return self.__code__
         arg = self.__forward_arg__
         try:
-            self.__code__ = compile(_rewrite_star_unpack(arg), "<string>", "eval")
+            source = _rewrite_star_unpack(arg)
+            self.__code__ = (_imp._prepared_factory(source)
+                             or compile(source, "<string>", "eval"))
         except SyntaxError:
             raise SyntaxError(f"Forward reference must be an expression -- got {arg!r}")
         return self.__code__

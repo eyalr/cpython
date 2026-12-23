@@ -141,12 +141,19 @@ def compile(file, cfile=None, dfile=None, doraise=False, optimize=-1,
     loader = importlib.machinery.SourceFileLoader('<py_compile>', file)
     source_bytes = loader.get_data(file)
     try:
-        if ('pyc_regex' in sys._xoptions and b'.compile' in source_bytes
-                and sys.implementation.name == 'cpython'):
+        regex = 'pyc_regex' in sys._xoptions and b'.compile' in source_bytes
+        factories = 'pyc_factories' in sys._xoptions and (
+            b'namedtuple' in source_bytes or b'NamedTuple' in source_bytes
+            or b'dataclass' in source_bytes or b'TypedDict' in source_bytes)
+        if (regex or factories) and sys.implementation.name == 'cpython':
             from _imp import _compile_with_candidates
-            from _pyc_regex import prepare
             code, tree = _compile_with_candidates(source_bytes, dfile or file, optimize)
-            code = prepare(code, tree)
+            if factories:
+                from _pyc_factory import prepare
+                code = prepare(code, tree, optimize)
+            if regex:
+                from _pyc_regex import prepare
+                code = prepare(code, tree)
             del tree
         else:
             code = loader.source_to_code(source_bytes, dfile or file,

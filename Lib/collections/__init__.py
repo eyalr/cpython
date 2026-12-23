@@ -28,6 +28,7 @@ __all__ = [
 
 import _collections_abc
 import sys as _sys
+import _imp
 
 _sys.modules['collections.abc'] = _collections_abc
 abc = _collections_abc
@@ -444,7 +445,7 @@ def namedtuple(typename, field_names, *, rename=False, defaults=None, module=Non
         '__name__': f'namedtuple_{typename}',
     }
     code = f'lambda _cls, {arg_list}: _tuple_new(_cls, ({arg_list}))'
-    __new__ = eval(code, namespace)
+    __new__ = eval(_imp._prepared_factory(code) or code, namespace)
     __new__.__name__ = '__new__'
     __new__.__doc__ = f'Create new instance of {typename}({arg_list})'
     if defaults is not None:

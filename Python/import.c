@@ -5633,8 +5633,9 @@ candidate_body(asdl_stmt_seq *body, PyArena *arena)
             value = s->v.Assign.value;
             break;
         case AnnAssign_kind:
-            value = s->v.AnnAssign.value;
-            break;
+            asdl_seq_SET(out, n, s);
+            n++;
+            continue;
         case Expr_kind:
             value = s->v.Expr.value;
             break;
@@ -5734,7 +5735,47 @@ done:
     return result;
 }
 
+/* The factory still generates and validates its source at run time. Only
+   skip compilation on an exact match in the defining module's cache. */
+static PyObject *
+prepared_factory(PyObject *self, PyObject *source)
+{
+    if (!PyUnicode_CheckExact(source)) {
+        Py_RETURN_NONE;
+    }
+    _PyInterpreterFrame *frame = _PyThreadState_GetFrame(PyThreadState_Get());
+    for (int depth = 0; frame != NULL && depth < 7; depth++) {
+        PyCodeObject *co = _PyFrame_GetCode(frame);
+        if (co->co_flags & CO_PREPARED_FACTORIES) {
+            PyObject *consts = co->co_consts;
+            Py_ssize_t pos = PyTuple_GET_SIZE(consts) - 1;
+            if (co->co_flags & CO_REGEX_PROGRAMS) {
+                pos--;
+            }
+            if (pos < 0) {
+                break;
+            }
+            PyObject *table = PyTuple_GET_ITEM(consts, pos);
+            if (!PyTuple_CheckExact(table)) {
+                break;
+            }
+            for (Py_ssize_t i = 0; i + 1 < PyTuple_GET_SIZE(table); i += 2) {
+                PyObject *key = PyTuple_GET_ITEM(table, i);
+                PyObject *code = PyTuple_GET_ITEM(table, i + 1);
+                if (PyUnicode_CheckExact(key) && PyCode_Check(code) &&
+                    PyUnicode_Compare(key, source) == 0) {
+                    return Py_NewRef(code);
+                }
+            }
+            break;
+        }
+        frame = _PyFrame_GetFirstComplete(frame->previous);
+    }
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef imp_methods[] = {
+    {"_prepared_factory", prepared_factory, METH_O, NULL},
     {"_compile_with_candidates", compile_with_candidates, METH_VARARGS, NULL},
     _IMP_EXTENSION_SUFFIXES_METHODDEF
     _IMP_LOCK_HELD_METHODDEF
