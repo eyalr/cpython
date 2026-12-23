@@ -48,6 +48,27 @@ class FuncAttrsTest(unittest.TestCase):
 
 
 class FunctionPropertiesTest(FuncAttrsTest):
+    def test_module_bindings_replaced_between_definitions(self):
+        import builtins
+
+        namespace = dict.fromkeys(('__name__', '__doc__', '__package__',
+                                   '__loader__', '__spec__', '__file__'))
+        source = compile('def f(): return marker', '<test>', 'exec')
+        functions = []
+        for i in range(2):
+            namespace['__name__'] = f'module{i}'
+            namespace['__builtins__'] = {'marker': i}
+            exec(source, namespace)
+            functions.append(namespace['f'])
+        del namespace['__name__']
+        namespace['__builtins__'] = builtins
+        exec(source, namespace)
+        self.assertIsNone(namespace['f'].__module__)
+        self.assertIs(namespace['f'].__builtins__, vars(builtins))
+        for i, f in enumerate(functions):
+            self.assertEqual(f.__module__, f'module{i}')
+            self.assertEqual(f(), i)
+
     # Include the external setUp method that is common to all tests
     def test_module(self):
         self.assertEqual(self.b.__module__, __name__)

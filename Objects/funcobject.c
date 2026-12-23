@@ -191,13 +191,29 @@ PyFunction_NewWithQualName(PyObject *code, PyObject *globals, PyObject *qualname
     // __module__: Use globals['__name__'] if it exists, or NULL.
     PyObject *module;
     PyObject *builtins = NULL;
-    if (PyDict_GetItemRef(globals, &_Py_ID(__name__), &module) < 0) {
-        goto error;
+#ifndef Py_GIL_DISABLED
+    // Imported modules usually start with __name__, __doc__, __package__,
+    // __loader__, __spec__ and __file__. Check the actual keys each time:
+    // a module can delete, reorder or replace either binding.
+    PyDictKeysObject *keys = ((PyDictObject *)globals)->ma_keys;
+    if (keys->dk_kind == DICT_KEYS_UNICODE && keys->dk_nentries > 6) {
+        PyDictUnicodeEntry *entries = DK_UNICODE_ENTRIES(keys);
+        if (entries[0].me_key == &_Py_ID(__name__) &&
+            entries[6].me_key == &_Py_ID(__builtins__) &&
+            PyDict_CheckExact(entries[6].me_value)) {
+            module = Py_NewRef(entries[0].me_value);
+            builtins = Py_NewRef(entries[6].me_value);
+        }
     }
-
-    builtins = _PyDict_LoadBuiltinsFromGlobals(globals);
+#endif
     if (builtins == NULL) {
-        goto error;
+        if (PyDict_GetItemRef(globals, &_Py_ID(__name__), &module) < 0) {
+            goto error;
+        }
+        builtins = _PyDict_LoadBuiltinsFromGlobals(globals);
+        if (builtins == NULL) {
+            goto error;
+        }
     }
 
     PyFunctionObject *op = PyObject_GC_New(PyFunctionObject, &PyFunction_Type);

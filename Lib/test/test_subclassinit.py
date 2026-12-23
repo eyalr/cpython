@@ -3,6 +3,25 @@ import unittest
 
 
 class Test(unittest.TestCase):
+    def test_set_name_after_plain_attributes(self):
+        calls = []
+
+        class Label(str):
+            def __set_name__(self, owner, name):
+                calls.append((owner, name))
+                if name == 'first':
+                    del owner.second
+
+        class Example:
+            text = 'plain'
+            number = 1
+            def method(self):
+                pass
+            first = Label('one')
+            second = Label('two')
+
+        self.assertEqual(calls, [(Example, 'first'), (Example, 'second')])
+
     def test_init_subclass(self):
         class A:
             initialized = False
