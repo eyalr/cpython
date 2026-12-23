@@ -1,5 +1,4 @@
 import collections
-import typing
 
 
 # from jaraco.collections 3.3
@@ -25,7 +24,9 @@ class FreezableDefaultDict(collections.defaultdict):
         self._frozen = lambda key: self.default_factory()
 
 
-class Pair(typing.NamedTuple):
+class Pair(collections.namedtuple("Pair", "name value")):
+    __slots__ = ()
+
     name: str
     value: str
 
