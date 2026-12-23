@@ -7727,6 +7727,31 @@ class MiscTestCase(unittest.TestCase):
 
 
 class TestModule(unittest.TestCase):
+    @support.cpython_only
+    def test_lightweight_import(self):
+        import_helper.ensure_lazy_imports(
+            "logging", {"re", "textwrap"},
+            additional_code="logging.basicConfig()\nlogging.warning('test')\n",
+        )
+
+    def test_first_custom_formatter_at_shutdown(self):
+        code = textwrap.dedent("""
+            import logging
+            class Finalizer:
+                def __del__(self):
+                    logging.basicConfig(format='%(levelname)s:%(message)s')
+                    logging.Formatter('{name}:{message}', style='{')
+                    try:
+                        raise ValueError('late failure')
+                    except ValueError:
+                        logging.exception('in finalizer')
+            finalizer = Finalizer()
+        """)
+        _, _, err = assert_python_ok('-I', '-S', '-c', code)
+        self.assertIn(b'ERROR:in finalizer', err)
+        self.assertIn(b'ValueError: late failure', err)
+        self.assertNotIn(b'ImportError', err)
+
     def test_deprecated_module_attributes(self):
         support.check_deprecated_module_attributes(
             self, logging, "__version__", "__date__", "__author__",

@@ -23,7 +23,7 @@ Copyright (C) 2001-2022 Vinay Sajip. All Rights Reserved.
 To use, simply 'import logging' and log away!
 """
 
-import sys, os, time, io, traceback, warnings, weakref, collections.abc
+import sys, os, time, io, traceback, warnings, weakref, _collections_abc
 
 import _stdlib_re as _rx
 lazy import re
@@ -320,7 +320,7 @@ class LogRecord(object):
         # formatting still seem to suggest a mapping object is required.
         # Thus, while not removing the isinstance check, it does now look
         # for collections.abc.Mapping rather than, as before, dict.
-        if (args and len(args) == 1 and isinstance(args[0], collections.abc.Mapping)
+        if (args and len(args) == 1 and isinstance(args[0], _collections_abc.Mapping)
             and args[0]):
             args = args[0]
         self.args = args
