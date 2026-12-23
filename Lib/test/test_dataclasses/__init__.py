@@ -38,7 +38,7 @@ class TestImportTime(unittest.TestCase):
     @cpython_only
     def test_lazy_import(self):
         import_helper.ensure_lazy_imports(
-            "dataclasses", {"inspect", "re", "copy"}
+            "dataclasses", {"annotationlib", "ast", "inspect", "re", "copy"}
         )
 
 

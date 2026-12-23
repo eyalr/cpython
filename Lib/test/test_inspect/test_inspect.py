@@ -179,7 +179,8 @@ class TestImportTime(unittest.TestCase):
     @cpython_only
     def test_lazy_import(self):
         import_helper.ensure_lazy_imports(
-            "inspect", {"re", "tokenize"}
+            "inspect", {"ast", "_ast", "re", "tokenize"},
+            additional_code="inspect.signature(lambda x: x)\n",
         )
 
 
