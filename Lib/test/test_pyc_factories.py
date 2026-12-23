@@ -102,3 +102,78 @@ T = namedtuple("T", "a b")
         ns = {}
         exec(code, ns)
         self.assertEqual(ns['T'], 42)
+
+    def test_plan_skips_source_and_binds_live_values(self):
+        code = self.prepare("""
+from dataclasses import dataclass, field
+@dataclass(frozen=True, order=True, slots=True)
+class Item:
+    a: int
+    b: str = value
+    c: list = field(default_factory=make, kw_only=True, compare=False)
+""")
+        for value in ('first', 'second'):
+            ns = dict(__name__=__name__, value=value, make=lambda: [value])
+            with patch.object(dataclasses._FuncBuilder, '_source',
+                              side_effect=AssertionError):
+                exec(code, ns)
+            item = ns['Item']
+            self.assertEqual(item.__slots__, ('a', 'b', 'c'))
+            self.assertEqual(item.__match_args__, ('a', 'b'))
+            self.assertEqual(item.__init__.__annotations__['b'], str)
+            self.assertLess(item(1), item(2))
+            self.assertEqual(item(1).c, [value])
+            self.assertIsNot(item(1).c, item(1).c)
+            self.assertEqual(hash(item(1)), hash((1, value)))
+
+    def test_live_field_validation(self):
+        code = self.prepare("""
+from dataclasses import dataclass
+@dataclass
+class Item:
+    x: int = value
+""")
+        ns = dict(__name__=__name__, value=dataclasses.field(default_factory=list))
+        exec(code, ns)
+        item = ns['Item']
+        self.assertIsNot(item().x, item().x)
+        with self.assertRaisesRegex(ValueError, 'mutable default'):
+            exec(code, dict(__name__=__name__, value=[]))
+
+    def test_inherited_post_init(self):
+        class Base:
+            def __post_init__(self):
+                self.x += 1
+        code = self.prepare("""
+from dataclasses import dataclass
+@dataclass
+class Item(Base):
+    x: int
+""")
+        ns = dict(__name__=__name__, Base=Base)
+        exec(code, ns)
+        self.assertEqual(ns['Item'](1).x, 2)
+
+    def test_shared_plan_distinct_classes(self):
+        code = self.prepare("""
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class A:
+    x: int = 1
+@dataclass(frozen=True)
+class B:
+    x: int = 2
+""")
+        entries = iter(code.co_consts[-1])
+        plans = dict(zip(entries, entries))
+        self.assertIs(plans['\0dc:A'], plans['\0dc:B'])
+        ns = dict(__name__=__name__)
+        exec(code, ns)
+        A, B = ns['A'], ns['B']
+        self.assertIsNot(A.__init__, B.__init__)
+        self.assertEqual(A().x, 1)
+        self.assertEqual(B().x, 2)
+        self.assertNotEqual(A(), B(1))
+        for cls in A, B:
+            with self.assertRaises(dataclasses.FrozenInstanceError):
+                cls().x = 0

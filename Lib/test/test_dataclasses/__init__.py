@@ -3588,6 +3588,18 @@ class TestFrozen(unittest.TestCase):
 
 
 class TestSlots(unittest.TestCase):
+    def test_simple_repr_without_inspect(self):
+        from test.support.script_helper import assert_python_ok
+        assert_python_ok('-S', '-c', """
+import sys
+from dataclasses import dataclass
+@dataclass(slots=True)
+class Item:
+    x: int
+assert repr(Item(3)) == 'Item(x=3)'
+assert 'inspect' not in sys.modules
+""")
+
     def test_simple(self):
         @dataclass
         class C:

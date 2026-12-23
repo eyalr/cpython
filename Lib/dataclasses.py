@@ -1004,6 +1004,85 @@ class _AutoDocstring:
 _auto_docstring = _AutoDocstring()
 
 
+def _freeze_plan(builder, fields, std_fields, options, hash_action):
+    # Encode only instructions for binding current values. Never serialize
+    # the placeholder class, its defaults, or its annotations.
+    slots = []
+    bindings = {
+        '__dataclass_HAS_DEFAULT_FACTORY__': 0,
+        '__dataclass_builtins_object__': 1,
+        '__dataclasses_recursive_repr': 2,
+        '__class__': 3,
+        'FrozenInstanceError': 4,
+    }
+    for i, f in enumerate(fields.values()):
+        default = 2 if f.default_factory is not MISSING else int(f.default is not MISSING)
+        slots.append((f.name, f.init, f.repr, f.compare, f.hash, f.kw_only, default))
+        bindings[f'__dataclass_dflt_{f.name}__'] = i + 5
+    args = tuple(bindings[key] for key in builder.locals)
+    methods = tuple((name, builder.overwrite_errors.get(name),
+                     name in builder.unconditional_adds)
+                    for name in builder.names)
+    match = tuple(f.name for f in std_fields)
+    annotations = tuple(f.name for f in fields.values() if f.init)
+    plan = (options, tuple(slots), args, methods, match, annotations,
+            hash_action is not None, tuple(fields))
+    return builder._source(), plan
+
+
+def _use_plan(cls, fields, globals, init, repr, eq, order, unsafe_hash,
+              frozen, slots, explicit_hash, has_post_init):
+    if type(cls) is not type and type(cls) is not abc.ABCMeta:
+        return None
+    code = _imp._prepared_factory('\0dc:' + cls.__name__)
+    if code is None:
+        return None
+    (options, specs, args, methods, match, annotations, set_hash,
+     field_names) = code.co_consts[-1]
+    if len(fields) != len(specs):
+        return None
+    for actual, expected in zip((init, repr, eq, order, unsafe_hash, frozen,
+                                 explicit_hash), options):
+        if actual is not expected:
+            return None
+    values = [_HAS_DEFAULT_FACTORY, object, recursive_repr, cls, FrozenInstanceError]
+    for f, spec in zip(fields.values(), specs):
+        name, in_init, show, compare, hash_field, keyword, default = spec
+        if (type(f) is not Field or f._field_type is not _FIELD
+                or type(f.name) is not str or f.name != name
+                or f.init is not in_init or f.repr is not show
+                or f.compare is not compare or f.hash is not hash_field
+                or f.kw_only is not keyword):
+            return None
+        if (f.default_factory is not MISSING) != (default == 2):
+            return None
+        if (f.default is not MISSING) != (default == 1):
+            return None
+        if not in_init and default == 1 and slots is not options[8]:
+            return None
+        values.append(f.default_factory if default == 2 else f.default)
+    if init and has_post_init != options[7]:
+        return None
+    _set_new_attribute(cls, '__replace__', _replace)
+    if set_hash:
+        cls.__hash__ = None
+    ns = {}
+    exec(code, globals, ns)
+    functions = ns['__create_fn__'](*(values[i] for i in args))
+    for (name, error, replace), fn in zip(methods, functions):
+        fn.__qualname__ = f"{cls.__qualname__}.{fn.__name__}"
+        if name == '__init__':
+            fn.__annotate__ = _make_annotate_function(cls, name, annotations, None)
+        if replace:
+            setattr(cls, name, fn)
+        elif _set_new_attribute(cls, name, fn) and error:
+            msg = f'Cannot overwrite attribute {name} in class {cls.__name__}'
+            if error is not True:
+                msg += f' {error}'
+            raise TypeError(msg)
+    return match, field_names
+
+
 def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen,
                    match_args, kw_only, slots, weakref_slot, *, _source_only=False):
     # Now that dicts retain insertion order, there's no reason to use
@@ -1141,6 +1220,15 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen,
     if order and not eq:
         raise ValueError('eq must be true if order is true')
 
+    has_post_init = init and hasattr(cls, _POST_INIT_NAME)
+    if not _source_only:
+        plan_match = _use_plan(cls, fields, globals, init, repr, eq, order,
+                               unsafe_hash, frozen, slots, has_explicit_hash,
+                               has_post_init)
+        if plan_match is not None:
+            return _finish_class(cls, fields, frozen, slots, weakref_slot,
+                                 match_args, *plan_match)
+
     # Include InitVars and regular fields (so, not ClassVars).  This is
     # initialized here, outside of the "if init:" test, because std_init_fields
     # is used with match_args, below.
@@ -1152,9 +1240,6 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen,
     func_builder = _FuncBuilder(globals)
 
     if init:
-        # Does this class have a post-init function?
-        has_post_init = hasattr(cls, _POST_INIT_NAME)
-
         _init_fn(all_init_fields,
                  std_init_fields,
                  kw_only_init_fields,
@@ -1233,8 +1318,16 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen,
 
     # Generate the methods and add them to the class.
     if _source_only:
-        return func_builder._source()
+        options = (init, repr, eq, order, unsafe_hash, frozen, has_explicit_hash,
+                   init and has_post_init, slots)
+        return _freeze_plan(func_builder, fields, std_init_fields, options, hash_action)
     func_builder.add_fns_to_class(cls)
+    return _finish_class(cls, fields, frozen, slots, weakref_slot, match_args,
+                         tuple(f.name for f in std_init_fields) if match_args else ())
+
+
+def _finish_class(cls, fields, frozen, slots, weakref_slot, match_args, match_names,
+                  field_names=None):
 
     if not getattr(cls, '__doc__'):
         # Create a class doc-string lazily via descriptor protocol
@@ -1243,14 +1336,13 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen,
 
     if match_args:
         # I could probably compute this once.
-        _set_new_attribute(cls, '__match_args__',
-                           tuple(f.name for f in std_init_fields))
+        _set_new_attribute(cls, '__match_args__', match_names)
 
     # It's an error to specify weakref_slot if slots is False.
     if weakref_slot and not slots:
         raise TypeError('weakref_slot is True but slots is False')
     if slots:
-        cls = _add_slots(cls, frozen, weakref_slot, fields)
+        cls = _add_slots(cls, frozen, weakref_slot, fields, field_names)
 
     abc.update_abstractmethods(cls)
 
@@ -1349,7 +1441,7 @@ def _create_slots(defined_fields, inherited_slots, field_names, weakref_slot):
     return tuple(slots)
 
 
-def _add_slots(cls, is_frozen, weakref_slot, defined_fields):
+def _add_slots(cls, is_frozen, weakref_slot, defined_fields, field_names=None):
     # Need to create a new class, since we can't set __slots__ after a
     # class has been created, and the @dataclass decorator is called
     # after the class is created.
@@ -1360,7 +1452,8 @@ def _add_slots(cls, is_frozen, weakref_slot, defined_fields):
 
     # Create a new dict for our new class.
     cls_dict = dict(cls.__dict__)
-    field_names = tuple(f.name for f in fields(cls))
+    if field_names is None:
+        field_names = tuple(f.name for f in fields(cls))
     # Make sure slots don't overlap with those in base classes.
     inherited_slots = set(
         itertools.chain.from_iterable(map(_get_slots, cls.__mro__[1:-1]))
@@ -1403,8 +1496,15 @@ def _add_slots(cls, is_frozen, weakref_slot, defined_fields):
 
         # If this is a wrapped function, unwrap it.
         if not isinstance(member, type) and hasattr(member, '__wrapped__'):
-            import inspect
-            member = inspect.unwrap(member)
+            # A generated repr has a single ordinary function wrapper.
+            # Leave nested wrappers, custom descriptors and cycles to inspect.
+            if (type(member) is types.FunctionType
+                    and type(wrapped := member.__wrapped__) is types.FunctionType
+                    and not hasattr(wrapped, '__wrapped__')):
+                member = wrapped
+            else:
+                import inspect
+                member = inspect.unwrap(member)
 
         if isinstance(member, types.FunctionType):
             if _update_func_cell_for__class__(member, cls, newcls):

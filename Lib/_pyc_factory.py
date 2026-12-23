@@ -1,4 +1,4 @@
-"""Opt-in preparation of exact generated source for class factories."""
+"""Opt-in preparation of generated code and binding plans for class factories."""
 
 import ast
 import keyword
@@ -37,7 +37,7 @@ def _dataclass(fields, decorator, names):
             return None
         for kw in decorator.keywords:
             if kw.arg is None:
-                # Unknown decorator options can only cause an exact-source miss.
+                # Check the effective options when applying the plan.
                 continue
             if (kw.arg not in options or not isinstance(kw.value, ast.Constant)
                     or type(kw.value.value) is not bool):
@@ -104,7 +104,9 @@ def _sources(tree, code):
                             merged.update(fields)
                             if len(merged) <= 64:
                                 known[stmt.name] = merged
-                                yield _dataclass(merged, dec, class_code.co_names), 'exec'
+                                shape = _dataclass(merged, dec, class_code.co_names)
+                                if shape:
+                                    yield shape, '\0dc:' + stmt.name
                         except (ValueError, TypeError, SyntaxError, Warning):
                             pass
             exprs = stmt.bases
@@ -128,18 +130,32 @@ def _sources(tree, code):
 
 def prepare(code, tree, optimize):
     entries = {}
+    shared = {}
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         for source, mode in _sources(tree, code):
-            if not source or len(source) > 16384 or source in entries:
-                continue
-            try:
-                entries[source] = compile(source, '<string>', mode,
-                                          dont_inherit=True, optimize=optimize)
-            except (SyntaxError, Warning, ValueError, RecursionError):
+            plan = None
+            key = source
+            if mode.startswith('\0dc:'):
+                key = mode
+                source, plan = source
+                mode = 'exec'
+            if not source or len(source) > 16384 or key in entries:
                 continue
             if len(entries) >= 128:
                 break
+            if plan is not None and (source, plan) in shared:
+                entries[key] = shared[source, plan]
+                continue
+            try:
+                factory = compile(source, '<string>', mode,
+                                  dont_inherit=True, optimize=optimize)
+                if plan is not None:
+                    factory = factory.replace(co_consts=factory.co_consts + (plan,))
+                    shared[source, plan] = factory
+                entries[key] = factory
+            except (SyntaxError, Warning, ValueError, RecursionError):
+                continue
     if not entries:
         return code
     table = tuple(item for pair in entries.items() for item in pair)
