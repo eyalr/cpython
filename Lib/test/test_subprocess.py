@@ -4297,6 +4297,25 @@ class Win32ProcessTestCase(BaseTestCase):
         self._kill_dead_process('terminate')
 
 class MiscTests(unittest.TestCase):
+    def test_locale_import(self):
+        code = textwrap.dedent("""
+            import sys
+            import subprocess
+            assert 'locale' not in sys.modules
+            assert subprocess._text_encoding() == 'utf-8'
+            assert 'locale' not in sys.modules
+            import locale
+            assert subprocess.locale is locale
+        """)
+        assert_python_ok('-I', '-S', '-X', 'utf8', '-c', code)
+        code = textwrap.dedent("""
+            import subprocess
+            encoding = subprocess._text_encoding()
+            import locale
+            assert encoding == locale.getencoding()
+        """)
+        assert_python_ok('-I', '-S', '-X', 'utf8=0', '-c', code)
+
 
     class RecordingPopen(subprocess.Popen):
         """A Popen that saves a reference to each instance for testing."""
@@ -4392,7 +4411,9 @@ class MiscTests(unittest.TestCase):
         for name, value in subprocess.__dict__.items():
             if name.startswith('_'):
                 continue
-            if isinstance(value, (types.ModuleType,)):
+            if isinstance(value, types.LazyImportType):
+                value = getattr(subprocess, name)
+            if isinstance(value, types.ModuleType):
                 continue
             possible_exports.add(name)
         self.assertEqual(exported, possible_exports - intentionally_excluded)

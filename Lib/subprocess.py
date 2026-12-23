@@ -43,7 +43,7 @@ getstatusoutput(...): Runs a command in the shell, waits for it to complete,
 import builtins
 import errno
 import io
-import locale
+lazy import locale
 import os
 import time
 import signal
