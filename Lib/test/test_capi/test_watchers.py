@@ -53,6 +53,16 @@ class TestDictWatchers(unittest.TestCase):
             d["foo"] = "bar"
             self.assert_events(["new:foo:bar"])
 
+    def test_module_namespace(self):
+        from types import ModuleType
+        module = ModuleType("example")
+        namespace = module.__dict__
+        namespace["__builtins__"] = __builtins__
+        with self.watcher() as wid:
+            self.watch(wid, namespace)
+            exec("a = 1; a = 2; del a", namespace)
+            self.assert_events(["new:a:1", "mod:a:2", "del:a"])
+
     def test_set_existing_item(self):
         d = {"foo": "bar"}
         with self.watcher() as wid:

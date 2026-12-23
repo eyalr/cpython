@@ -8541,6 +8541,11 @@ _PyDict_SendEvent(int watcher_bits,
                   PyObject *key,
                   PyObject *value)
 {
+    // module_dict_watcher only handles replacement of existing values.
+    if (watcher_bits == (1 << MODULE_WATCHER_ID) &&
+        event != PyDict_EVENT_MODIFIED) {
+        return;
+    }
     PyInterpreterState *interp = _PyInterpreterState_GET();
     for (int i = 0; i < DICT_MAX_WATCHERS; i++) {
         if (watcher_bits & 1) {
