@@ -146,7 +146,8 @@ import abc
 from annotationlib import Format, ForwardRef
 from annotationlib import get_annotations  # re-exported
 import ast
-import dis
+lazy import dis
+from opcode import _compiler_flag_names
 import collections.abc
 import enum
 import importlib.machinery
@@ -156,7 +157,7 @@ import os
 lazy import re
 import sys
 lazy import tokenize
-import token
+lazy import token
 import types
 import functools
 import builtins
@@ -167,11 +168,10 @@ from collections import namedtuple, OrderedDict
 from _weakref import ref as make_weakref
 
 # Create constants for the compiler flags in Include/cpython/code.h
-# We try to get them from dis to avoid duplication
 mod_dict = globals()
-for k, v in dis.COMPILER_FLAG_NAMES.items():
+for k, v in _compiler_flag_names.items():
     mod_dict["CO_" + v] = k
-del k, v, mod_dict
+del k, v, mod_dict, _compiler_flag_names
 
 # See Include/object.h
 TPFLAGS_IS_ABSTRACT = 1 << 20

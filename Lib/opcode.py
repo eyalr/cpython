@@ -133,3 +133,19 @@ _cache_format = frozendict(
 _inline_cache_entries = frozendict({
     name : sum(value.values()) for (name, value) in _cache_format.items()
 })
+
+# Shared by dis and inspect. See Include/cpython/code.h.
+_compiler_flag_names = {
+            1: "OPTIMIZED",
+            2: "NEWLOCALS",
+            4: "VARARGS",
+            8: "VARKEYWORDS",
+           16: "NESTED",
+           32: "GENERATOR",
+           64: "NOFREE",
+          128: "COROUTINE",
+          256: "ITERABLE_COROUTINE",
+          512: "ASYNC_GENERATOR",
+    0x4000000: "HAS_DOCSTRING",
+    0x8000000: "METHOD",
+}
