@@ -49,6 +49,8 @@ static const char copyright[] =
 #include "pycore_unicodectype.h"     // _PyUnicode_IsXidStart()
 #include "pycore_weakref.h"          // FT_CLEAR_WEAKREFS()
 
+#include "pycore_bitutils.h"
+#include "pycore_interpframe.h"
 #include "sre.h"                     // SRE_CODE
 
 #include <ctype.h>                   // tolower(), toupper(), isalnum()
@@ -1803,7 +1805,10 @@ _sre_compile_impl(PyObject *module, PyObject *pattern, int flags,
     PatternObject* self;
     Py_ssize_t i, n;
 
-    n = PyList_GET_SIZE(code);
+    /* Only sre_restore_program passes packed bytes. Argument Clinic
+       still requires a list for the public entry point. */
+    int packed = PyBytes_CheckExact(code);
+    n = packed ? PyBytes_GET_SIZE(code) / (Py_ssize_t)sizeof(SRE_CODE) : PyList_GET_SIZE(code);
     /* coverity[ampersand_in_size] */
     self = PyObject_GC_NewVar(PatternObject, module_state->Pattern_Type, n);
     if (!self)
@@ -1819,17 +1824,27 @@ _sre_compile_impl(PyObject *module, PyObject *pattern, int flags,
 
     self->codesize = n;
 
-    for (i = 0; i < n; i++) {
-        PyObject *o = PyList_GET_ITEM(code, i);
-        unsigned long value = PyLong_AsUnsignedLong(o);
-        if (value == (unsigned long)-1 && PyErr_Occurred()) {
-            break;
+    if (packed) {
+        memcpy(self->code, PyBytes_AS_STRING(code), n * sizeof(SRE_CODE));
+#if PY_BIG_ENDIAN
+        for (i = 0; i < n; i++) {
+            self->code[i] = _Py_bswap32(self->code[i]);
         }
-        self->code[i] = (SRE_CODE) value;
-        if ((unsigned long) self->code[i] != value) {
-            PyErr_SetString(PyExc_OverflowError,
-                            "regular expression code size limit exceeded");
-            break;
+#endif
+    }
+    else {
+        for (i = 0; i < n; i++) {
+            PyObject *o = PyList_GET_ITEM(code, i);
+            unsigned long value = PyLong_AsUnsignedLong(o);
+            if (value == (unsigned long)-1 && PyErr_Occurred()) {
+                break;
+            }
+            self->code[i] = (SRE_CODE) value;
+            if ((unsigned long) self->code[i] != value) {
+                PyErr_SetString(PyExc_OverflowError,
+                                "regular expression code size limit exceeded");
+                break;
+            }
         }
     }
     PyObject_GC_Track(self);
@@ -3583,7 +3598,108 @@ static PyType_Spec template_spec = {
     .slots = template_slots,
 };
 
+/* Packed instructions are little-endian. The writer omits BIGCHARSET,
+   whose payload would also need a byte-order conversion. */
+static PyObject *
+sre_restore_program(PyObject *module, PyObject *pattern, PyObject *entry)
+{
+    PyObject *magic = PyTuple_GET_ITEM(entry, 2);
+    PyObject *data = PyTuple_GET_ITEM(entry, 3);
+    if (!PyLong_CheckExact(magic) ||
+        PyLong_AsLong(magic) != SRE_MAGIC ||
+        !PyTuple_CheckExact(data) || PyTuple_GET_SIZE(data) != 5) {
+        if (PyErr_Occurred()) {
+            return NULL;
+        }
+        Py_RETURN_NONE;
+    }
+    PyObject *flags = PyTuple_GET_ITEM(data, 0);
+    PyObject *code = PyTuple_GET_ITEM(data, 1);
+    PyObject *groups = PyTuple_GET_ITEM(data, 2);
+    PyObject *names = PyTuple_GET_ITEM(data, 3);
+    PyObject *index = PyTuple_GET_ITEM(data, 4);
+    if (!PyLong_CheckExact(flags) || !PyLong_CheckExact(groups) ||
+        !PyBytes_CheckExact(code) || PyBytes_GET_SIZE(code) % sizeof(SRE_CODE) ||
+        !PyTuple_CheckExact(names) || !PyTuple_CheckExact(index)) {
+        Py_RETURN_NONE;
+    }
+    int mask = PyLong_AsInt(flags);
+    Py_ssize_t n = PyLong_AsSsize_t(groups);
+    if (PyErr_Occurred()) {
+        return NULL;
+    }
+    if (n < 0 || n != PyTuple_GET_SIZE(index) - 1) {
+        Py_RETURN_NONE;
+    }
+    PyObject *dict = PyObject_CallOneArg((PyObject *)&PyDict_Type, names);
+    if (!dict) {
+        return NULL;
+    }
+    PyObject *result = _sre_compile_impl(module, pattern, mask, code,
+                                         n, dict, index);
+    Py_DECREF(dict);
+    return result;
+}
+
+/* Only module-level code prepared by py_compile carries a program table.
+   Inspect at most the current call, re.compile, a class body and the importing module.
+   Do not create frame objects or run comparison hooks on user subclasses. */
+static PyObject *
+sre_find_program(PyObject *module, PyObject *const *args, Py_ssize_t nargs)
+{
+    if (nargs != 2) {
+        PyErr_SetString(PyExc_TypeError, "expected a pattern and flags");
+        return NULL;
+    }
+    PyObject *pattern = args[0];
+    PyObject *flags = args[1];
+    if ((!PyUnicode_CheckExact(pattern) && !PyBytes_CheckExact(pattern)) ||
+        !PyLong_CheckExact(flags)) {
+        Py_RETURN_NONE;
+    }
+    _PyInterpreterFrame *frame = _PyThreadState_GetFrame(PyThreadState_Get());
+    for (int depth = 0; frame && depth < 4; depth++) {
+        PyCodeObject *co = _PyFrame_GetCode(frame);
+        if (co->co_flags & CO_REGEX_PROGRAMS) {
+            PyObject *consts = co->co_consts;
+            Py_ssize_t n = PyTuple_GET_SIZE(consts);
+            if (!n) {
+                break;
+            }
+            PyObject *table = PyTuple_GET_ITEM(consts, n - 1);
+            if (!PyTuple_CheckExact(table)) {
+                break;
+            }
+            for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(table); i++) {
+                PyObject *entry = PyTuple_GET_ITEM(table, i);
+                if (!PyTuple_CheckExact(entry) || PyTuple_GET_SIZE(entry) != 4) {
+                    continue;
+                }
+                PyObject *key = PyTuple_GET_ITEM(entry, 0);
+                PyObject *mask = PyTuple_GET_ITEM(entry, 1);
+                if (Py_TYPE(pattern) != Py_TYPE(key) || !PyLong_CheckExact(mask)) {
+                    continue;
+                }
+                int equal = PyObject_RichCompareBool(pattern, key, Py_EQ);
+                if (equal > 0) {
+                    equal = PyObject_RichCompareBool(flags, mask, Py_EQ);
+                }
+                if (equal < 0) {
+                    return NULL;
+                }
+                if (equal) {
+                    return sre_restore_program(module, pattern, entry);
+                }
+            }
+            break;
+        }
+        frame = _PyFrame_GetFirstComplete(frame->previous);
+    }
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef _functions[] = {
+    {"_find_program", _PyCFunction_CAST(sre_find_program), METH_FASTCALL, NULL},
     _SRE_COMPILE_METHODDEF
     _SRE_TEMPLATE_METHODDEF
     _SRE_GETCODESIZE_METHODDEF
@@ -3674,6 +3790,11 @@ sre_exec(PyObject *m)
     CREATE_TYPE(m, state->Match_Type, &match_spec);
     CREATE_TYPE(m, state->Scanner_Type, &scanner_spec);
     CREATE_TYPE(m, state->Template_Type, &template_spec);
+
+    if (PyModule_AddObjectRef(m, "Pattern", (PyObject *)state->Pattern_Type) < 0 ||
+        PyModule_AddObjectRef(m, "Match", (PyObject *)state->Match_Type) < 0) {
+        goto error;
+    }
 
     if (PyModule_AddIntConstant(m, "MAGIC", SRE_MAGIC) < 0) {
         goto error;

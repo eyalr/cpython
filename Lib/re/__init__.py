@@ -349,7 +349,9 @@ def _compile(pattern, flags):
             return pattern
         if not _compiler.isstring(pattern):
             raise TypeError("first argument must be string or compiled pattern")
-        p = _compiler.compile(pattern, flags)
+        p = _sre._find_program(pattern, flags)
+        if p is None:
+            p = _compiler.compile(pattern, flags)
         if flags & DEBUG:
             return p
         if len(_cache) >= _MAXCACHE:
@@ -379,7 +381,6 @@ def _compile_template(pattern, repl):
     return _sre.template(pattern, _parser.parse_template(repl, pattern))
 
 # register myself for pickling
-
 import copyreg
 
 def _pickle(p):

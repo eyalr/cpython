@@ -153,6 +153,9 @@ struct PyCodeObject _PyCode_DEF(1);
 */
 #define CO_HAS_DOCSTRING 0x4000000
 
+/* The last constant holds optional regular expression programs. */
+#define CO_REGEX_PROGRAMS 0x10000000
+
 /* A function defined in class scope */
 #define CO_METHOD  0x8000000
 

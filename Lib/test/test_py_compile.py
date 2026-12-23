@@ -320,5 +320,88 @@ class PyCompileCLITestCase(unittest.TestCase):
         self.assertEqual(stderr, b'')
 
 
+@support.cpython_only
+class RegexProgramTests(unittest.TestCase):
+    def compile_module(self, source):
+        import marshal
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as dirname:
+            path = os.path.join(dirname, "patterns.py")
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(source)
+            with patch.dict(sys._xoptions, pyc_regex=True):
+                cache = py_compile.compile(path, doraise=True)
+            with open(cache, 'rb') as f:
+                f.read(16)
+                return marshal.load(f)
+
+    def test_reuse(self):
+        import re
+        from unittest.mock import patch
+
+        code = self.compile_module(
+            "import re\n"
+            "class Example:\n"
+            "    compiled = re.compile(b'(?P<word>abc)+', flags=re.I)\n"
+            "other = re.compile('abcd', re.S | re.I)\n"
+        )
+        re.purge()
+        self.addCleanup(re.purge)
+        ns = {}
+        with patch.object(re._compiler, 'compile', side_effect=AssertionError):
+            exec(code, ns)
+        obj = ns['Example'].compiled
+        self.assertEqual(obj.fullmatch(b'ABC')['word'], b'ABC')
+        self.assertIs(obj, re.compile(b'(?P<word>abc)+', re.I))
+        self.assertTrue(ns['other'].fullmatch('ABCD'))
+
+    def test_rebinding(self):
+        import re
+        from unittest.mock import patch
+
+        code = self.compile_module("import re\np = re.compile('abc')\n")
+        with patch.object(re, 'compile', return_value=42) as mock:
+            ns = {}
+            exec(code, ns)
+            mock.assert_called_once_with('abc')
+            self.assertEqual(ns['p'], 42)
+
+    def test_dynamic_flags(self):
+        code = self.compile_module(
+            "import re\nflags = re.I\nif True: flags = 0\n"
+            "p = re.compile('mixed', flags)\n"
+        )
+        ns = {}
+        exec(code, ns)
+        self.assertIsNone(ns['p'].fullmatch('MIXED'))
+
+    def test_bad_pattern(self):
+        import re
+        code = self.compile_module("import re\nre.compile('[')\n")
+        with self.assertRaises(re.PatternError):
+            exec(code, {})
+
+    def test_warning(self):
+        code = self.compile_module("import re\nre.compile('[[]')\n")
+        import re
+        re.purge()
+        self.addCleanup(re.purge)
+        with self.assertWarns(FutureWarning):
+            exec(code, {})
+
+    def test_stale_magic(self):
+        import re
+        code = self.compile_module("import re\np = re.compile('unique[xy]')\n")
+        (pattern, flags, magic, data), = code.co_consts[-1]
+        stale = (pattern, flags, magic + 1, None)
+        code = code.replace(co_consts=code.co_consts[:-1] + ((stale,),))
+        re.purge()
+        self.addCleanup(re.purge)
+        ns = {}
+        exec(code, ns)
+        self.assertTrue(ns['p'].fullmatch('uniquex'))
+
+
 if __name__ == "__main__":
     unittest.main()

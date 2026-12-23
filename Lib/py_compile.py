@@ -151,6 +151,9 @@ def compile(file, cfile=None, dfile=None, doraise=False, optimize=-1,
             else:
                 sys.stderr.write(py_exc.msg + '\n')
         return
+    if 'pyc_regex' in sys._xoptions and b'.compile' in source_bytes:
+        from _pyc_regex import prepare
+        code = prepare(code, source_bytes, dfile or file)
     try:
         dirname = os.path.dirname(cfile)
         if dirname:
