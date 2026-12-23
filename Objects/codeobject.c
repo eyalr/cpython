@@ -457,7 +457,7 @@ _PyCode_Validate(struct _PyCodeConstructor *con)
     if (con->argcount < con->posonlyargcount || con->posonlyargcount < 0 ||
         con->kwonlyargcount < 0 ||
         con->stacksize < 0 || con->flags < 0 ||
-        con->code == NULL || !PyBytes_Check(con->code) ||
+        con->code == NULL || con->code_size < 0 ||
         con->consts == NULL || !PyTuple_Check(con->consts) ||
         con->names == NULL || !PyTuple_Check(con->names) ||
         con->localsplusnames == NULL || !PyTuple_Check(con->localsplusnames) ||
@@ -477,14 +477,12 @@ _PyCode_Validate(struct _PyCodeConstructor *con)
     /* Make sure that code is indexable with an int, this is
        a long running assumption in ceval.c and many parts of
        the interpreter. */
-    if (PyBytes_GET_SIZE(con->code) > INT_MAX) {
+    if (con->code_size > INT_MAX) {
         PyErr_SetString(PyExc_OverflowError,
                         "code: co_code larger than INT_MAX");
         return -1;
     }
-    if (PyBytes_GET_SIZE(con->code) % sizeof(_Py_CODEUNIT) != 0 ||
-        !_Py_IS_ALIGNED(PyBytes_AS_STRING(con->code), sizeof(_Py_CODEUNIT))
-        ) {
+    if (con->code_size % sizeof(_Py_CODEUNIT) != 0) {
         PyErr_SetString(PyExc_ValueError, "code: co_code is malformed");
         return -1;
     }
@@ -572,8 +570,7 @@ init_code(PyCodeObject *co, struct _PyCodeConstructor *con)
     co->_co_cached = NULL;
     co->co_executors = NULL;
 
-    memcpy(_PyCode_CODE(co), PyBytes_AS_STRING(con->code),
-           PyBytes_GET_SIZE(con->code));
+    memcpy(_PyCode_CODE(co), con->code, con->code_size);
 #ifdef Py_GIL_DISABLED
     co->co_tlbc = _PyCodeArray_New(INITIAL_SPECIALIZED_CODE_SIZE);
     if (co->co_tlbc == NULL) {
@@ -734,7 +731,7 @@ _PyCode_New(struct _PyCodeConstructor *con)
         con->linetable = replacement_locations;
     }
 
-    Py_ssize_t size = PyBytes_GET_SIZE(con->code) / sizeof(_Py_CODEUNIT);
+    Py_ssize_t size = con->code_size / sizeof(_Py_CODEUNIT);
     PyCodeObject *co = PyObject_GC_NewVar(PyCodeObject, &PyCode_Type, size);
     if (co == NULL) {
         Py_XDECREF(replacement_locations);
@@ -780,7 +777,8 @@ PyUnstable_Code_NewWithPosOnlyArgs(
     PyObject *localsplusnames = NULL;
     PyObject *localspluskinds = NULL;
 
-    if (varnames == NULL || !PyTuple_Check(varnames) ||
+    if (code == NULL || !PyBytes_Check(code) ||
+        varnames == NULL || !PyTuple_Check(varnames) ||
         cellvars == NULL || !PyTuple_Check(cellvars) ||
         freevars == NULL || !PyTuple_Check(freevars)
         ) {
@@ -878,7 +876,8 @@ PyUnstable_Code_NewWithPosOnlyArgs(
         .qualname = qualname,
         .flags = flags,
 
-        .code = code,
+        .code = PyBytes_AS_STRING(code),
+        .code_size = PyBytes_GET_SIZE(code),
         .firstlineno = firstlineno,
         .linetable = linetable,
 
@@ -990,7 +989,8 @@ PyCode_NewEmpty(const char *filename, const char *funcname, int firstlineno)
         .filename = filename_ob,
         .name = funcname_ob,
         .qualname = funcname_ob,
-        .code = code_ob,
+        .code = PyBytes_AS_STRING(code_ob),
+        .code_size = PyBytes_GET_SIZE(code_ob),
         .firstlineno = firstlineno,
         .linetable = linetable_ob,
         .consts = nulltuple,

@@ -227,7 +227,10 @@ struct _PyCodeConstructor {
     int flags;
 
     /* the code */
-    PyObject *code;
+    // The constructor copies these bytes before returning. The source
+    // may be an unaligned slice of an immutable marshal buffer.
+    const char *code;
+    Py_ssize_t code_size;
     int firstlineno;
     PyObject *linetable;
 

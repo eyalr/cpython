@@ -1318,6 +1318,7 @@ typedef struct {
     Py_ssize_t buf_size;
     PyObject *refs;  /* a list */
     int allow_code;
+    bool immutable;
 } RFILE;
 
 static const char *
@@ -2120,9 +2121,39 @@ r_object(RFILE *p)
             flags = (int)r_long(p);
             if (flags == -1 && PyErr_Occurred())
                 goto code_error;
-            code = r_object(p);
-            if (code == NULL)
-                goto code_error;
+            const char *instructions;
+            Py_ssize_t size;
+            // Only borrow an unshared bytes field. FLAG_REF requires a
+            // real object in the references table. A read-only buffer
+            // alone does not guarantee immutable backing storage.
+            if (p->immutable && p->ptr < p->end && *p->ptr == TYPE_STRING &&
+                p->depth < MAX_MARSHAL_STACK_DEPTH) {
+                p->ptr++;
+                size = r_long(p);
+                if (size < 0) {
+                    if (!PyErr_Occurred()) {
+                        PyErr_SetString(PyExc_ValueError,
+                            "bad marshal data (bytes object size out of range)");
+                    }
+                    goto code_error;
+                }
+                instructions = r_string(size, p);
+                if (instructions == NULL) {
+                    goto code_error;
+                }
+            }
+            else {
+                code = r_object(p);
+                if (code == NULL) {
+                    goto code_error;
+                }
+                if (!PyBytes_Check(code)) {
+                    PyErr_BadInternalCall();
+                    goto code_error;
+                }
+                instructions = PyBytes_AS_STRING(code);
+                size = PyBytes_GET_SIZE(code);
+            }
             consts = r_object(p);
             if (consts == NULL)
                 goto code_error;
@@ -2160,7 +2191,8 @@ r_object(RFILE *p)
                 .qualname = qualname,
                 .flags = flags,
 
-                .code = code,
+                .code = instructions,
+                .code_size = size,
                 .firstlineno = firstlineno,
                 .linetable = linetable,
 
@@ -2381,6 +2413,7 @@ PyMarshal_ReadObjectFromFile(FILE *fp)
 {
     RFILE rf;
     PyObject *result;
+    rf.immutable = false;
     rf.allow_code = 1;
     rf.fp = fp;
     rf.readable = NULL;
@@ -2402,6 +2435,7 @@ PyMarshal_ReadObjectFromString(const char *str, Py_ssize_t len)
 {
     RFILE rf;
     PyObject *result;
+    rf.immutable = false;
     rf.allow_code = 1;
     rf.fp = NULL;
     rf.readable = NULL;
@@ -2545,6 +2579,7 @@ marshal_load_impl(PyObject *module, PyObject *file, int allow_code)
         result = NULL;
     }
     else {
+        rf.immutable = false;
         rf.allow_code = allow_code;
         rf.depth = 0;
         rf.fp = NULL;
@@ -2613,6 +2648,11 @@ marshal_loads_impl(PyObject *module, Py_buffer *bytes, int allow_code)
     char *s = bytes->buf;
     Py_ssize_t n = bytes->len;
     PyObject* result;
+    PyObject *owner = bytes->obj;
+    if (owner && PyMemoryView_Check(owner)) {
+        owner = PyMemoryView_GET_BASE(owner);
+    }
+    rf.immutable = owner && PyBytes_CheckExact(owner);
     rf.allow_code = allow_code;
     rf.fp = NULL;
     rf.readable = NULL;

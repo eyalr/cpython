@@ -133,6 +133,43 @@ class ExceptionTestCase(unittest.TestCase):
         self.assertEqual(StopIteration, new)
 
 class CodeTestCase(unittest.TestCase):
+    def test_bytecode_buffers(self):
+        def sample(x):
+            try:
+                return 42 // x
+            except ZeroDivisionError:
+                return -1
+
+        co = sample.__code__
+        data = marshal.dumps(co)
+        mutable = bytearray(data)
+        for buffer in (data, memoryview(b'_' + data)[slice(1, None)],
+                       mutable, memoryview(mutable).toreadonly()):
+            with self.subTest(buffer=type(buffer)):
+                loaded = marshal.loads(buffer)
+                self.assertEqual(loaded, co)
+                self.assertEqual(loaded.co_code, co.co_code)
+                self.assertEqual(loaded.co_linetable, co.co_linetable)
+                self.assertEqual(loaded.co_exceptiontable, co.co_exceptiontable)
+                f = types.FunctionType(loaded, globals())
+                self.assertEqual(f(2), 21)
+                self.assertEqual(f(0), -1)
+        mutable[slice(None)] = bytes(len(data))
+        self.assertEqual(f(3), 14)
+
+    def test_shared_bytecode(self):
+        co = (lambda x: x + 42).__code__
+        for items in ((co, co.co_code), (co.co_code, co)):
+            self.assertEqual(marshal.loads(marshal.dumps(items)), items)
+
+    def test_truncated_bytecode(self):
+        co = (lambda x: x + 42).__code__
+        data = marshal.dumps(co)
+        start = data.index(co.co_code)
+        for end in range(start - 4, start + len(co.co_code)):
+            with self.assertRaises(EOFError):
+                marshal.loads(data[:end])
+
     def test_code(self):
         co = ExceptionTestCase.test_exceptions.__code__
         new = marshal.loads(marshal.dumps(co))

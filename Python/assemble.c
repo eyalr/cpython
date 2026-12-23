@@ -676,7 +676,8 @@ makecode(_PyCompile_CodeUnitMetadata *umd, struct assembler *a, PyObject *const_
         .qualname = umd->u_qualname ? umd->u_qualname : umd->u_name,
         .flags = code_flags,
 
-        .code = a->a_bytecode,
+        .code = PyBytes_AS_STRING(a->a_bytecode),
+        .code_size = PyBytes_GET_SIZE(a->a_bytecode),
         .firstlineno = umd->u_firstlineno,
         .linetable = a->a_linetable,
 
