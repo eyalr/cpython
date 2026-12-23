@@ -41,6 +41,27 @@ class Test(unittest.TestCase):
 
         self.assertEqual(B.kwargs, dict(x=3))
 
+    def test_init_subclass_object_kwargs(self):
+        # object.__init_subclass__ must reject unexpected keywords.
+        with self.assertRaises(TypeError):
+            class A(unexpected=True):
+                pass
+
+    def test_init_subclass_custom_mro(self):
+        # A direct subclass of object can still inherit a custom hook.
+        class Mixin:
+            def __init_subclass__(cls):
+                cls.initialized = cls
+
+        class Meta(type):
+            def mro(cls):
+                return [cls, Mixin, object]
+
+        class A(metaclass=Meta):
+            pass
+
+        self.assertIs(A.initialized, A)
+
     def test_init_subclass_error(self):
         class A:
             def __init_subclass__(cls):
