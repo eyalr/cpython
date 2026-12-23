@@ -36,6 +36,21 @@ class UTF8ModeTests(unittest.TestCase):
             out = proc.out
         return out.decode().rstrip("\n\r")
 
+    def test_utf8_aliases(self):
+        code = textwrap.dedent("""
+            import codecs
+            import encodings
+            import sys
+            assert 'encodings.aliases' not in sys.modules
+            assert codecs.lookup('utf-8').name == 'utf-8'
+            aliases = encodings.aliases.aliases
+            assert aliases is encodings._aliases
+            aliases['test_custom_alias'] = 'latin_1'
+            assert codecs.lookup('test_custom_alias').name == 'iso8859-1'
+            assert codecs.lookup('us-ascii').name == 'ascii'
+        """)
+        assert_python_ok('-I', '-S', '-X', 'utf8', '-c', code)
+
     @unittest.skipIf(MS_WINDOWS, 'Windows has no POSIX locale')
     def test_posix_locale(self):
         code = 'import sys; print(sys.flags.utf8_mode)'

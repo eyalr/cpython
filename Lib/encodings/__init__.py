@@ -31,13 +31,13 @@ Written by Marc-Andre Lemburg (mal@lemburg.com).
 import codecs
 import sys
 from _codecs import _normalize_encoding
-from . import aliases
+lazy import encodings.aliases as aliases
 
 _cache = {}
 _MAXCACHE = 500
 _unknown = '--unknown--'
 _import_tail = ['*']
-_aliases = aliases.aliases
+lazy from .aliases import aliases as _aliases
 
 class CodecRegistryError(LookupError, SystemError):
     pass
@@ -80,8 +80,13 @@ def search_function(encoding):
     # try in the encodings package, then at top-level.
     #
     norm_encoding = normalize_encoding(encoding)
-    aliased_encoding = _aliases.get(norm_encoding) or \
-                       _aliases.get(norm_encoding.replace('.', '_'))
+    # The canonical UTF-8 name is not a built-in alias. Honor updates
+    # to the table as soon as the aliases module has been imported.
+    if norm_encoding == 'utf_8' and 'encodings.aliases' not in sys.modules:
+        aliased_encoding = None
+    else:
+        aliased_encoding = (_aliases.get(norm_encoding) or
+                            _aliases.get(norm_encoding.replace('.', '_')))
     if aliased_encoding is not None:
         modnames = [aliased_encoding,
                     norm_encoding]
@@ -180,9 +185,10 @@ if sys.platform == 'win32':
 try:
     from _codecs import iconv_encode as _iconv_encode
 except ImportError:
-    pass
-else:
-    from ._iconv_codecs import create_iconv_codec
+    _iconv_encode = None
+
+if _iconv_encode is not None:
+    lazy from ._iconv_codecs import create_iconv_codec
 
     # Last-resort search function backed by the C library's iconv(): provides
     # any encoding iconv knows that Python has no built-in codec for.  Registered
