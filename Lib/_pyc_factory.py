@@ -90,10 +90,13 @@ def _sources(tree, code):
                     if 4 <= len(names) <= 512:
                         yield names, '\0enum:' + stmt.name
                 elif base == 'TypedDict':
-                    keys = tuple(s.target.id for s in stmt.body
-                                 if isinstance(s, ast.AnnAssign)
-                                 and isinstance(s.target, ast.Name))
-                    if 3 <= len(keys) <= 256:
+                    # Subscripted qualifiers need the general runtime path.
+                    # Do not retain a key set that is unlikely to be used.
+                    fields = [s for s in stmt.body if isinstance(s, ast.AnnAssign)]
+                    if (3 <= len(fields) <= 256 and
+                            all(isinstance(s.target, ast.Name) and
+                                isinstance(s.annotation, ast.Name) for s in fields)):
+                        keys = tuple(s.target.id for s in fields)
                         yield (keys, frozenset(keys)), '\0td:' + stmt.name
             fields = {f.target.id: f for f in stmt.body
                       if isinstance(f, ast.AnnAssign)

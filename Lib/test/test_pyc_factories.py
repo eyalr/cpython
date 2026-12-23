@@ -238,3 +238,13 @@ class Row(TypedDict):
         exec(code, ns)
         self.assertEqual(ns['Row'].__optional_keys__, {'x'})
         self.assertEqual(ns['Row'].__required_keys__, {'y', 'z'})
+
+    def test_skip_qualified_typed_dict_plan(self):
+        code = self.prepare("""
+from typing import TypedDict, NotRequired
+class Info(TypedDict):
+    x: int
+    y: int
+    z: NotRequired[str]
+""")
+        self.assertFalse(code.co_flags & 0x20000000)
