@@ -876,7 +876,10 @@ builtin_compile_impl(PyObject *module, PyObject *source, PyObject *filename,
         goto error;
     }
 
-    is_ast = PyAST_Check(source);
+    // Exact strings and bytes cannot be AST instances. Avoid initializing
+    // the AST types when compiling source text for the first time.
+    is_ast = (PyUnicode_CheckExact(source) || PyBytes_CheckExact(source))
+             ? 0 : PyAST_Check(source);
     if (is_ast == -1)
         goto error;
     if (is_ast) {
