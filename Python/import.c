@@ -3190,6 +3190,10 @@ struct frozen_info {
     const char *origname;
 };
 
+#ifdef Py_EXPERIMENTAL_FROZEN_IMAGE
+#  include "loader.h"
+#endif
+
 static frozen_status
 find_frozen(PyObject *nameobj, struct frozen_info *info)
 {
@@ -3232,6 +3236,12 @@ find_frozen(PyObject *nameobj, struct frozen_info *info)
         /* It is frozen but marked as un-importable. */
         return FROZEN_EXCLUDED;
     }
+#ifdef Py_EXPERIMENTAL_FROZEN_IMAGE
+    // Avoid faulting in the marshal payload just to check its first byte.
+    if (index_for((const char *)p->code, p->size) != NULL) {
+        return FROZEN_OKAY;
+    }
+#endif
     if (p->code[0] == '\0' || p->size == 0) {
         /* Does not contain executable code. */
         return FROZEN_INVALID;
@@ -3242,7 +3252,17 @@ find_frozen(PyObject *nameobj, struct frozen_info *info)
 static PyObject *
 unmarshal_frozen_code(PyInterpreterState *interp, struct frozen_info *info)
 {
-    PyObject *co = PyMarshal_ReadObjectFromString(info->data, info->size);
+    PyObject *co;
+#ifdef Py_EXPERIMENTAL_FROZEN_IMAGE
+    const uint16_t *index = index_for(info->data, info->size);
+    if (index != NULL) {
+        co = load_index(interp, info->data, info->size, index);
+    }
+    else
+#endif
+    {
+        co = PyMarshal_ReadObjectFromString(info->data, info->size);
+    }
     if (co == NULL) {
         /* Does not contain executable code. */
         PyErr_Clear();
