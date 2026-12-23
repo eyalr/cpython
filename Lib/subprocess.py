@@ -48,7 +48,7 @@ import os
 import time
 import signal
 import sys
-import threading
+import _thread
 import warnings
 import contextlib
 from time import monotonic as _time
@@ -79,6 +79,7 @@ _can_fork_exec = sys.platform not in {"emscripten", "wasi", "ios", "tvos", "visi
 
 if _mswindows:
     import _winapi
+    import threading
     from _winapi import (CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP,  # noqa: F401
                          STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
                          STD_ERROR_HANDLE, SW_HIDE,
@@ -122,7 +123,7 @@ else:
             ECHILD = errno.ECHILD
 
     import select
-    import selectors
+    lazy import selectors
 
 
 # Exception classes used by this module.
@@ -251,10 +252,10 @@ else:
     # poll/select have the advantage of not requiring any extra file
     # descriptor, contrarily to epoll/kqueue (also, they require a single
     # syscall).
-    if hasattr(selectors, 'PollSelector'):
-        _PopenSelector = selectors.PollSelector
+    if hasattr(select, 'poll'):
+        lazy from selectors import PollSelector as _PopenSelector
     else:
-        _PopenSelector = selectors.SelectSelector
+        lazy from selectors import SelectSelector as _PopenSelector
 
     def _communicate_io_posix(selector, stdin, input_view, input_offset,
                               output_buffers, endtime, *, close_on_eof=False):
@@ -1041,7 +1042,7 @@ class Popen:
         # called from multiple threads at once.  After acquiring the lock,
         # code must re-check self.returncode to see if another thread just
         # finished a waitpid() call.
-        self._waitpid_lock = threading.Lock()
+        self._waitpid_lock = _thread.LockType()
 
         self._input = None
         self._communication_started = False

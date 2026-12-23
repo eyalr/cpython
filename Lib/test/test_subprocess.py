@@ -4297,6 +4297,16 @@ class Win32ProcessTestCase(BaseTestCase):
         self._kill_dead_process('terminate')
 
 class MiscTests(unittest.TestCase):
+    @support.cpython_only
+    @unittest.skipIf(mswindows, "Windows uses reader and writer threads")
+    def test_lazy_imports(self):
+        import_helper.ensure_lazy_imports(
+            "subprocess", {"threading", "selectors"},
+            additional_code=textwrap.dedent("""
+                subprocess.run([sys.executable, '-I', '-S', '-c', 'pass'], check=True)
+            """),
+        )
+
     def test_locale_import(self):
         code = textwrap.dedent("""
             import sys
