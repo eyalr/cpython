@@ -1,6 +1,7 @@
 """Implementation of JSONDecoder
 """
-import re
+import _stdlib_re as _rx
+lazy import re
 
 from json import scanner
 try:
@@ -10,7 +11,15 @@ except ImportError:
 
 __all__ = ['JSONDecoder', 'JSONDecodeError']
 
-FLAGS = re.VERBOSE | re.MULTILINE | re.DOTALL
+_FLAGS = _rx.VERBOSE | _rx.MULTILINE | _rx.DOTALL
+
+
+# Keep the historical RegexFlag type when explicitly requested.
+def __getattr__(name):
+    if name == "FLAGS":
+        return re.RegexFlag(_FLAGS)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 NaN = float('nan')
 PosInf = float('inf')
@@ -50,8 +59,8 @@ _CONSTANTS = frozendict({
 })
 
 
-HEXDIGITS = re.compile(r'[0-9A-Fa-f]{4}', FLAGS)
-STRINGCHUNK = re.compile(r'(.*?)(["\\\x00-\x1f])', FLAGS)
+HEXDIGITS = _rx.compile(r'[0-9A-Fa-f]{4}', _FLAGS)
+STRINGCHUNK = _rx.compile(r'(.*?)(["\\\x00-\x1f])', _FLAGS)
 BACKSLASH = {
     '"': '"', '\\': '\\', '/': '/',
     'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t',
@@ -130,7 +139,7 @@ def py_scanstring(s, end, strict=True,
 # Use speedup if available
 scanstring = c_scanstring or py_scanstring
 
-WHITESPACE = re.compile(r'[ \t\n\r]*', FLAGS)
+WHITESPACE = _rx.compile(r'[ \t\n\r]*', _FLAGS)
 WHITESPACE_STR = ' \t\n\r'
 
 

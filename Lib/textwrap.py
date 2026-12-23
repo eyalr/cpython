@@ -5,7 +5,8 @@
 # Copyright (C) 2002 Python Software Foundation.
 # Written by Greg Ward <gward@python.net>
 
-import re
+import _stdlib_re as _rx
+lazy import re
 
 __all__ = ['TextWrapper', 'wrap', 'fill', 'dedent', 'indent', 'shorten']
 
@@ -73,9 +74,9 @@ class TextWrapper:
     # (after stripping out empty strings).
     word_punct = r'[\w!"\'&.,?]'
     letter = r'[\w--\d]'
-    whitespace = r'[%s]' % re.escape(_whitespace)
+    whitespace = r'[%s]' % _rx.escape(_whitespace)
     nowhitespace = '[^' + whitespace[1:]
-    wordsep_re = re.compile(r'''
+    wordsep_re = _rx.compile(r'''
         ( # any whitespace
           %(ws)s+
         | # em-dash between words
@@ -92,19 +93,19 @@ class TextWrapper:
             )
         )''' % {'wp': word_punct, 'lt': letter,
                 'ws': whitespace, 'nws': nowhitespace},
-        re.VERBOSE)
+        _rx.VERBOSE)
     del word_punct, letter, nowhitespace
 
     # This less funky little regex just split on recognized spaces. E.g.
     #   "Hello there -- you goof-ball, use the -b option!"
     # splits into
     #   Hello/ /there/ /--/ /you/ /goof-ball,/ /use/ /the/ /-b/ /option!/
-    wordsep_simple_re = re.compile(r'(%s+)' % whitespace)
+    wordsep_simple_re = _rx.compile(r'(%s+)' % whitespace)
     del whitespace
 
     # XXX this is not locale- or charset-aware -- string.lowercase
     # is US-ASCII only (and therefore English-only)
-    sentence_end_re = re.compile(r'[a-z]'             # lowercase letter
+    sentence_end_re = _rx.compile(r'[a-z]'             # lowercase letter
                                  r'[\.\!\?]'          # sentence-ending punct.
                                  r'[\"\']?'           # optional end-of-quote
                                  r'\z')               # end of chunk
