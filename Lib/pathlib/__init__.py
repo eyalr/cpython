@@ -7,18 +7,23 @@ operating systems.
 
 import io
 import ntpath
-import operator
 import os
 import posixpath
 import sys
 from errno import *
-from itertools import chain
+lazy from itertools import chain
 from stat import (
     S_IMODE, S_ISDIR, S_ISREG, S_ISLNK, S_ISSOCK, S_ISBLK, S_ISCHR, S_ISFIFO,
 )
 from _collections_abc import Sequence
 lazy import shutil
 lazy from glob import _StringGlobber, _no_recurse_symlinks
+
+# Only itemgetter is needed for the glob result filters.
+try:
+    from _operator import itemgetter
+except ImportError:
+    from operator import itemgetter
 
 try:
     import pwd
@@ -1010,8 +1015,8 @@ class Path(PurePath):
         with self.open(mode='w', encoding=encoding, errors=errors, newline=newline) as f:
             return f.write(data)
 
-    _remove_leading_dot = operator.itemgetter(slice(2, None))
-    _remove_trailing_slash = operator.itemgetter(slice(-1))
+    _remove_leading_dot = itemgetter(slice(2, None))
+    _remove_trailing_slash = itemgetter(slice(-1))
 
     def _filter_trailing_slash(self, paths):
         sep = self.parser.sep
