@@ -12663,15 +12663,19 @@ error:
 static int
 type_new_init_subclass(PyTypeObject *type, PyObject *kwds)
 {
-    PyObject *args[2] = {(PyObject *)type, (PyObject *)type};
-    PyObject *super = PyObject_Vectorcall((PyObject *)&PySuper_Type,
-                                          args, 2, NULL);
-    if (super == NULL) {
-        return -1;
+    // With only object after the new class in the MRO, the default
+    // hook does nothing unless it has to reject keyword arguments.
+    if (kwds == NULL || PyDict_GET_SIZE(kwds) == 0) {
+        PyObject *mro = lookup_tp_mro(type);
+        if (mro != NULL && PyTuple_GET_SIZE(mro) == 2 &&
+            PyTuple_GET_ITEM(mro, 0) == (PyObject *)type &&
+            PyTuple_GET_ITEM(mro, 1) == (PyObject *)&PyBaseObject_Type) {
+            return 0;
+        }
     }
 
-    PyObject *func = PyObject_GetAttr(super, &_Py_ID(__init_subclass__));
-    Py_DECREF(super);
+    PyObject *func = _PySuper_Lookup(type, (PyObject *)type,
+                                     &_Py_ID(__init_subclass__), NULL);
     if (func == NULL) {
         return -1;
     }
