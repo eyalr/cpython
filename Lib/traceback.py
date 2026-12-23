@@ -1,23 +1,20 @@
 """Extract, format and print information about Python stack traces."""
 
-import collections.abc
-import functools
+import _collections_abc
+try:
+    from _collections import deque as _deque
+except ImportError:
+    from collections import deque as _deque
 import itertools
 import linecache
 import os
-import re
 import sys
-import textwrap
+import _textwrap
 import types
 import warnings
-import codeop
 import keyword
-import tokenize
 import io
-import importlib.util
-import pathlib
 
-from contextlib import suppress
 lazy import _colorize
 
 try:
@@ -414,7 +411,7 @@ class FrameSummary:
         # Returns _original_lines, but dedented
         self._set_lines()
         if self._lines_dedented is None and self._lines is not None:
-            self._lines_dedented = textwrap.dedent(self._lines)
+            self._lines_dedented = _textwrap.dedent(self._lines)
         return self._lines_dedented
 
     @property
@@ -522,7 +519,7 @@ class StackSummary(list):
             elif limit >= 0:
                 frame_gen = itertools.islice(frame_gen, limit)
             else:
-                frame_gen = collections.deque(frame_gen, maxlen=-limit)
+                frame_gen = _deque(frame_gen, maxlen=-limit)
 
         result = klass()
         fnames = set()
@@ -606,7 +603,7 @@ class StackSummary(list):
                 frame_summary.end_colno is None
             ):
                 # only output first line if column information is missing
-                row.append(textwrap.indent(frame_summary.line, '    ') + "\n")
+                row.append(_textwrap.indent(frame_summary.line, '    ') + "\n")
             else:
                 # get first and last line
                 all_lines_original = frame_summary._original_lines.splitlines()
@@ -640,8 +637,10 @@ class StackSummary(list):
                 # attempt to parse for anchors
                 anchors = None
                 show_carets = False
-                with suppress(Exception):
+                try:
                     anchors = _extract_caret_anchors_from_line_segment(segment)
+                except Exception:
+                    pass
                 show_carets = self._should_show_carets(start_offset, end_offset, all_lines, anchors)
 
                 result = []
@@ -748,7 +747,7 @@ class StackSummary(list):
                     output_line(lineno)
 
                 row.append(
-                    textwrap.indent(textwrap.dedent("".join(result)), '    ', lambda line: True)
+                    _textwrap.indent(_textwrap.dedent("".join(result)), '    ', lambda line: True)
                 )
         if frame_summary.locals:
             for name, value in sorted(frame_summary.locals.items()):
@@ -757,7 +756,7 @@ class StackSummary(list):
         return ''.join(row)
 
     def _should_show_carets(self, start_offset, end_offset, all_lines, anchors):
-        with suppress(SyntaxError, ImportError):
+        try:
             import ast
             tree = ast.parse('\n'.join(all_lines))
             if not tree.body:
@@ -783,6 +782,8 @@ class StackSummary(list):
                         value = statement.value
             if value is not None and _spawns_full_line(value):
                 return False
+        except (SyntaxError, ImportError):
+            pass
         if anchors:
             return True
         if all_lines[0][:start_offset].lstrip() or all_lines[-1][end_offset:].rstrip():
@@ -843,18 +844,19 @@ def _byte_offset_to_character_offset(str, offset):
     return len(as_utf8[:offset].decode("utf-8", errors="replace"))
 
 
-_Anchors = collections.namedtuple(
-    "_Anchors",
-    [
-        "left_end_lineno",
-        "left_end_offset",
-        "right_start_lineno",
-        "right_start_offset",
-        "primary_char",
-        "secondary_char",
-    ],
-    defaults=["~", "^"]
-)
+class _Anchors:
+    __slots__ = ('left_end_lineno', 'left_end_offset',
+                 'right_start_lineno', 'right_start_offset')
+    primary_char = "~"
+    secondary_char = "^"
+
+    def __init__(self, left_end_lineno, left_end_offset,
+                 right_start_lineno, right_start_offset):
+        self.left_end_lineno = left_end_lineno
+        self.left_end_offset = left_end_offset
+        self.right_start_lineno = right_start_lineno
+        self.right_start_offset = right_start_offset
+
 
 def _extract_caret_anchors_from_line_segment(segment):
     """
@@ -1017,7 +1019,15 @@ def _zip_display_width(line, carets):
         yield char, "".join(itertools.islice(carets, char_width))
 
 
-@functools.cache
+class _CharWidths(dict):
+    def __missing__(self, char):
+        width = self[char] = _str_width(char)
+        return width
+
+
+_char_widths = _CharWidths()
+
+
 def _str_width(c: str) -> int:
     # copied from _pyrepl.utils to fix gh-130273
 
@@ -1036,19 +1046,22 @@ def _str_width(c: str) -> int:
     return 2
 
 
-_ANSI_ESCAPE_SEQUENCE = re.compile(r"\x1b\[[ -@]*[A-~]")
-
-
 def _wlen(s: str) -> int:
-    # copied from _pyrepl.utils to fix gh-130273
-
     if len(s) == 1 and s != "\x1a":
-        return _str_width(s)
-    length = sum(_str_width(i) for i in s)
-    # remove lengths of any escape sequences
-    sequence = _ANSI_ESCAPE_SEQUENCE.findall(s)
-    ctrl_z_cnt = s.count("\x1a")
-    return length - sum(len(i) for i in sequence) + ctrl_z_cnt
+        return 1 if s.isascii() else _char_widths[s]
+    length = len(s) if s.isascii() else sum(_char_widths[i] for i in s)
+    length += s.count("\x1a")
+    # Ignore ANSI escapes matching ESC [ followed by [ -@]*[A-~].
+    start = s.find("\x1b[")
+    while start >= 0:
+        end = start + 2
+        while end < len(s) and ' ' <= s[end] <= '@':
+            end += 1
+        if end < len(s) and 'A' <= s[end] <= '~':
+            end += 1
+            length -= end - start
+        start = s.find("\x1b[", end)
+    return length
 
 
 def _display_width(line, offset=None):
@@ -1084,10 +1097,10 @@ class _ExceptionPrintContext:
             indent_str += margin_char + ' '
 
         if isinstance(text_gen, str):
-            yield textwrap.indent(text_gen, indent_str, lambda line: True)
+            yield _textwrap.indent(text_gen, indent_str, lambda line: True)
         else:
             for text in text_gen:
-                yield textwrap.indent(text, indent_str, lambda line: True)
+                yield _textwrap.indent(text, indent_str, lambda line: True)
 
 
 class TracebackException:
@@ -1399,7 +1412,7 @@ class TracebackException:
             yield from [indent + l for l in self._format_syntax_error(stype, colorize=colorize)]
 
         if (
-            isinstance(self.__notes__, collections.abc.Sequence)
+            isinstance(self.__notes__, _collections_abc.Sequence)
             and not isinstance(self.__notes__, (str, bytes))
         ):
             for note in self.__notes__:
@@ -1446,11 +1459,13 @@ class TracebackException:
             lines = source.splitlines()
 
         error_code = lines[line -1 if line > 0 else 0:end_line]
-        error_code = textwrap.dedent('\n'.join(error_code))
+        error_code = _textwrap.dedent('\n'.join(error_code))
 
         # Do not continue if the source is too large
         if len(error_code) > 1024:
             return
+
+        import codeop
 
         # If the original code doesn't raise SyntaxError, we can't validate
         # that a keyword replacement actually fixes anything
@@ -1461,6 +1476,7 @@ class TracebackException:
         else:
             return  # Original code compiles or is incomplete - can't validate fixes
 
+        import tokenize
         error_lines = error_code.splitlines()
         tokens = tokenize.generate_tokens(io.StringIO(error_code).readline)
         tokens_left_to_process = 10
@@ -1555,8 +1571,10 @@ class TracebackException:
             # text  = "   foo\n"
             # rtext = "   foo"
             # ltext =    "foo"
-            with suppress(Exception):
+            try:
                 self._find_keyword_typos()
+            except Exception:
+                pass
             text = self.text
             rtext = text.rstrip('\n')
             ltext = rtext.lstrip(' \n\f')
@@ -1852,7 +1870,7 @@ def _check_for_nested_attribute(obj, wrong_name, attrs):
     # Check for nested attributes (only one level deep)
     attrs_to_check = [x for x in attrs if not x.startswith('_')][:20]  # Limit number of attributes to check
     for attr_name in attrs_to_check:
-        with suppress(Exception):
+        try:
             # Check if attr_name is a descriptor - if so, skip it
             attr_from_class = getattr_static(type(obj), attr_name, _sentinel)
             if attr_from_class is not _sentinel and hasattr(attr_from_class, '__get__'):
@@ -1870,6 +1888,8 @@ def _check_for_nested_attribute(obj, wrong_name, attrs):
 
             if getattr_static(attr_obj, wrong_name, _sentinel) is not _sentinel:
                 return f"{attr_name}.{wrong_name}"
+        except Exception:
+            pass
 
     return None
 
@@ -1939,6 +1959,7 @@ def _compute_suggestion_error(exc_value, tb, wrong_name):
     elif isinstance(exc_value, ModuleNotFoundError):
         try:
             if parent_name := wrong_name.rpartition('.')[0]:
+                import importlib.util
                 parent = importlib.util.find_spec(parent_name)
             else:
                 parent = None
@@ -2024,10 +2045,12 @@ def _compute_suggestion_error(exc_value, tb, wrong_name):
 
     # If no direct attribute match found, check for nested attributes
     if not suggestion and isinstance(exc_value, AttributeError):
-        with suppress(Exception):
+        try:
             nested_suggestion = _check_for_nested_attribute(exc_value.obj, wrong_name, d)
             if nested_suggestion:
                 return nested_suggestion
+        except Exception:
+            pass
 
     return suggestion
 
@@ -2096,6 +2119,7 @@ def _levenshtein_distance(a, b, max_cost):
 def _find_incompatible_extension_module(module_name):
     import importlib.machinery
     import importlib.resources.readers
+    import pathlib
 
     if not module_name or not importlib.machinery.EXTENSION_SUFFIXES:
         return

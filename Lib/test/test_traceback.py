@@ -5683,7 +5683,19 @@ class TestLazyImportSuggestions(unittest.TestCase):
 class LazyImportTest(unittest.TestCase):
     @support.cpython_only
     def test_lazy_import(self):
-        ensure_lazy_imports("traceback", {"_colorize"})
+        ensure_lazy_imports(
+            "traceback", {"_colorize", "re", "textwrap", "tokenize", "pathlib"},
+        )
+
+    def test_escape_width(self):
+        for text, width in (
+            ("abc", 3), ("\x1a", 2), ("\x1b[", 2), ("\x1b[123", 5),
+            ("\x1b[31mx\x1b[0m", 1), ("\x1b[\x1b[m", 2),
+            ("\x1b[ @A", 0), ("\x1b[~", 0), ("\x1b[\x7f", 3),
+            ("界\x1b[m", 2),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(traceback._display_width(text), width)
 
 
 if __name__ == "__main__":
