@@ -37,6 +37,30 @@ class TestSpecifics(unittest.TestCase):
     def assertInvalidSingle(self, source):
         self.assertRaises(SyntaxError, self.compile_single, source)
 
+    @support.cpython_only
+    @support.requires_subprocess()
+    def test_compile_source_without_ast_types(self):
+        # Checking sys.modules would miss types created by PyAST_Check
+        # before the _ast module is imported.
+        script_helper.assert_python_ok("-S", "-c", textwrap.dedent("""
+            for source in ("42", b"42"):
+                compile(source, "<test>", "eval")
+            classes = object.__subclasses__()
+            import ast
+            if ast.AST in classes:
+                raise AssertionError("compile initialized the AST types")
+        """))
+
+    @support.cpython_only
+    def test_compile_source_subclass(self):
+        class Source(str):
+            @property
+            def __class__(self):
+                raise RuntimeError("instance check")
+
+        with self.assertRaisesRegex(RuntimeError, "instance check"):
+            compile(Source("42"), "<test>", "eval")
+
     def test_no_ending_newline(self):
         compile("hi", "<test>", "exec")
         compile("hi\r", "<test>", "exec")
