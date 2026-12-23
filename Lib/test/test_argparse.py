@@ -121,7 +121,7 @@ class TestLazyImports(unittest.TestCase):
         # Test imports are still unused after
         # creating a parser
         create_parser = "argparse.ArgumentParser()"
-        imported_modules = {"gettext", "re", "shutil"}
+        imported_modules = {"gettext", "re"}
 
         import_helper.ensure_lazy_imports(
             "argparse",
@@ -154,7 +154,7 @@ class TestLazyImports(unittest.TestCase):
             parser.parse_args(['BAR', '--foo', 'FOO'])
             """
         )
-        imported_modules = {"gettext", "re", "shutil"}
+        imported_modules = {"gettext", "re"}
         import_helper.ensure_lazy_imports(
             "argparse",
             self.LAZY_IMPORTS - imported_modules,

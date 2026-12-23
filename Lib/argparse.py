@@ -2888,7 +2888,12 @@ class ArgumentParser(_AttributeHolder, _ActionsContainer):
         # Validation never renders output, so force color off to avoid
         # importing _colorize during add_argument.
         if self._cached_formatter is None:
-            formatter = self.formatter_class(prog=self.prog)
+            if self.formatter_class is HelpFormatter:
+                # Validation never wraps output. Avoid querying the terminal
+                # until we actually render help or usage.
+                formatter = HelpFormatter(prog=self.prog, width=80)
+            else:
+                formatter = self.formatter_class(prog=self.prog)
             formatter._set_color(False)
             self._cached_formatter = formatter
         return self._cached_formatter
