@@ -5557,6 +5557,30 @@ class TestConvert(unittest.TestCase):
 
 
 class TestEnumDict(unittest.TestCase):
+    def test_scalar_members_with_ignore_auto_and_alias(self):
+        class Color(Enum):
+            _ignore_ = 'hidden'
+            hidden = 100
+            red = 1
+            crimson = 1
+            green = auto()
+
+        self.assertEqual(list(Color.__members__), ['red', 'crimson', 'green'])
+        self.assertIs(Color.red, Color.crimson)
+        self.assertEqual(Color.green.value, 2)
+        self.assertFalse(hasattr(Color, 'hidden'))
+
+        class Descriptor(str):
+            def __get__(self, obj, cls):
+                return 'descriptor'
+
+        class Label(Enum):
+            text = Descriptor('value')
+            other = 'plain'
+
+        self.assertEqual(Label.text, 'descriptor')
+        self.assertEqual(list(Label), [Label.other])
+
     def test_enum_dict_in_metaclass(self):
         """Test that EnumDict is usable as a class namespace"""
         class Meta(type):

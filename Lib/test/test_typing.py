@@ -8738,6 +8738,23 @@ class NamedTupleTests(BaseTestCase):
 
 
 class TypedDictTests(BaseTestCase):
+    def test_plain_classes_and_qualified_keys(self):
+        class Item:
+            pass
+
+        class Row(TypedDict, total=False):
+            name: str
+            item: Item
+            count: typing.Required[int]
+            token: typing.ReadOnly[bytes]
+
+        self.assertEqual(Row.__required_keys__, {'count'})
+        self.assertEqual(Row.__optional_keys__, {'name', 'item', 'token'})
+        self.assertEqual(Row.__readonly_keys__, {'token'})
+        self.assertIs(Row.__annotations__['item'], Item)
+        with self.assertRaises(TypeError):
+            TypedDict('Invalid', {'x': typing.Generic})
+
     def test_basics_functional_syntax(self):
         Emp = TypedDict('Emp', {'name': str, 'id': int})
         self.assertIsSubclass(Emp, dict)

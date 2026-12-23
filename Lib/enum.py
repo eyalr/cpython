@@ -358,6 +358,16 @@ class EnumDict(dict):
 
         Single underscore (sunder) names are reserved.
         """
+        # Plain integer and string members cannot be descriptors or auto().
+        # Keep duplicate checks and the history used by later auto() calls.
+        if (type(self) is EnumDict and type(key) is str and not key.startswith('_')
+                and (type(value) is int or type(value) is str)
+                and key not in self._member_names and key not in self
+                and key not in self._ignore):
+            self._member_names[key] = None
+            self._last_values.append(value)
+            dict.__setitem__(self, key, value)
+            return
         if self._cls_name is not None and _is_private(self._cls_name, key):
             # do nothing, name will be a normal attribute
             pass

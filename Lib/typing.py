@@ -187,6 +187,10 @@ def _type_check(arg, msg, is_argument=True, module=None, *, allow_special_forms=
 
     We append the repr() of the actual value (truncated to 100 chars).
     """
+    # Ordinary classes need no conversion or special-form checks.
+    if type(arg) is type and arg is not Generic and arg is not Protocol:
+        return arg
+
     invalid_generic_forms = (Generic, Protocol)
     if not allow_special_forms:
         invalid_generic_forms += (ClassVar,)
@@ -1335,7 +1339,13 @@ class _BaseGenericAlias(_Final, _root=True):
         raise AttributeError(attr)
 
     def __setattr__(self, attr, val):
-        if _is_dunder(attr) or attr in {'_name', '_inst', '_nparams', '_defaults'}:
+        # Resolve the fixed set of internal attributes before checking
+        # arbitrary dunder names or delegating to the origin.
+        if type(attr) is str and attr in {
+                '_name', '_inst', '_nparams', '_defaults', '__origin__',
+                '__slots__', '__args__', '__parameters__', '__module__', '__doc__'}:
+            object.__setattr__(self, attr, val)
+        elif _is_dunder(attr) or attr in {'_name', '_inst', '_nparams', '_defaults'}:
             super().__setattr__(attr, val)
         else:
             setattr(self.__origin__, attr, val)
@@ -3239,7 +3249,10 @@ class _TypedDictMeta(type):
             mutable_keys.update(base.__dict__.get('__mutable_keys__', ()))
 
         for annotation_key, annotation_type in own_checked_annotations.items():
-            qualifiers = set(_get_typeddict_qualifiers(annotation_type))
+            if type(annotation_type) is type:
+                qualifiers = ()
+            else:
+                qualifiers = set(_get_typeddict_qualifiers(annotation_type))
             if Required in qualifiers:
                 is_required = True
             elif NotRequired in qualifiers:
