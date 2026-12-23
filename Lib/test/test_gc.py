@@ -593,6 +593,22 @@ class GCTests(unittest.TestCase):
 
         self.assertEqual(gc.get_referents(1, 'a', 4j), [])
 
+    @cpython_only
+    @unittest.skipIf(Py_GIL_DISABLED, "descriptors use deferred references")
+    def test_descriptor_tracking(self):
+        for descr in (str.index, list.__len__, int.real):
+            self.assertFalse(gc.is_tracked(descr))
+            self.assertEqual(gc.get_referents(descr), [descr.__objclass__])
+
+        class Owner:
+            __slots__ = ('value',)
+
+        self.assertTrue(gc.is_tracked(Owner.value))
+        ref = weakref.ref(Owner)
+        del Owner
+        gc.collect()
+        self.assertIsNone(ref())
+
     def test_is_tracked(self):
         # Atomic built-in types are not tracked, user-defined objects and
         # mutable containers are.
