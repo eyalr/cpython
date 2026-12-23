@@ -1396,8 +1396,15 @@ def _add_slots(cls, is_frozen, weakref_slot, defined_fields):
 
         # If this is a wrapped function, unwrap it.
         if not isinstance(member, type) and hasattr(member, '__wrapped__'):
-            import inspect
-            member = inspect.unwrap(member)
+            # A generated repr has a single ordinary function wrapper.
+            # Leave nested wrappers, custom descriptors and cycles to inspect.
+            if (type(member) is types.FunctionType
+                    and type(wrapped := member.__wrapped__) is types.FunctionType
+                    and not hasattr(wrapped, '__wrapped__')):
+                member = wrapped
+            else:
+                import inspect
+                member = inspect.unwrap(member)
 
         if isinstance(member, types.FunctionType):
             if _update_func_cell_for__class__(member, cls, newcls):
