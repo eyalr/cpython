@@ -138,6 +138,25 @@ class CodeTestCase(unittest.TestCase):
         new = marshal.loads(marshal.dumps(co))
         self.assertEqual(co, new)
 
+    @requires_debug_ranges()
+    def test_code_fields_from_buffer(self):
+        code = self.test_code.__code__
+        data = marshal.dumps((code.co_linetable, code, code.co_linetable))
+        offset = 1
+        for buffer in (data, bytearray(data), memoryview(b'x' + data)[offset:]):
+            with self.subTest(buffer=type(buffer)):
+                table, copy, again = marshal.loads(buffer)
+                self.assertEqual(copy, code)
+                self.assertIs(copy.co_linetable, table)
+                self.assertIs(again, table)
+
+    def test_truncated_code_fields(self):
+        data = marshal.dumps((lambda: None).__code__)
+        for end in range(len(data)):
+            with self.subTest(end=end):
+                with self.assertRaises((EOFError, ValueError, TypeError)):
+                    marshal.loads(data[:end])
+
     def test_many_codeobjects(self):
         # Issue2957: bad recursion count on code objects
         # more than MAX_MARSHAL_STACK_DEPTH

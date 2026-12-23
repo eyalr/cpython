@@ -1456,24 +1456,20 @@ r_short(RFILE *p)
     return x;
 }
 
+static inline long
+read_long(const char *ptr)
+{
+    const unsigned char *b = (const unsigned char *)ptr;
+    uint32_t value = (uint32_t)b[0] | (uint32_t)b[1] << 8 |
+                     (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+    return (int32_t)value;
+}
+
 static long
 r_long(RFILE *p)
 {
-    long x = -1;
-    const unsigned char *buffer;
-
-    buffer = (const unsigned char *) r_string(4, p);
-    if (buffer != NULL) {
-        x = buffer[0];
-        x |= (long)buffer[1] << 8;
-        x |= (long)buffer[2] << 16;
-        x |= (long)buffer[3] << 24;
-#if SIZEOF_LONG > 4
-        /* Sign extension for 64-bit machines */
-        x |= -(x & 0x80000000L);
-#endif
-    }
-    return x;
+    const char *ptr = r_string(4, p);
+    return ptr ? read_long(ptr) : -1;
 }
 
 /* r_long64 deals with the TYPE_INT64 code. */
@@ -1677,8 +1673,38 @@ r_ref(PyObject *o, int flag, RFILE *p)
     return o;
 }
 
-static PyObject *
+static PyObject *r_object_slow(RFILE *p);
+
+static Py_NO_INLINE PyObject *
 r_object(RFILE *p)
+{
+    // Common leaves in marshalled code. Preserve the ordinary reader's
+    // errors for malformed input and its depth limit.
+    if (p->ptr != NULL && p->end - p->ptr >= 5 && p->depth < MAX_MARSHAL_STACK_DEPTH) {
+        const char *ptr = p->ptr;
+        if (*ptr == TYPE_REF) {
+            long index = read_long(ptr + 1);
+            if (index >= 0 && index < PyList_GET_SIZE(p->refs)) {
+                PyObject *obj = PyList_GET_ITEM(p->refs, index);
+                if (obj != Py_None) {
+                    p->ptr += 5;
+                    return Py_NewRef(obj);
+                }
+            }
+        }
+        else if (*ptr == TYPE_STRING) {
+            long size = read_long(ptr + 1);
+            if (size >= 0 && size <= p->end - ptr - 5) {
+                p->ptr += 5 + (Py_ssize_t)size;
+                return PyBytes_FromStringAndSize(ptr + 5, size);
+            }
+        }
+    }
+    return r_object_slow(p);
+}
+
+static PyObject *
+r_object_slow(RFILE *p)
 {
     /* NULL is a valid return value, it does not necessarily means that
        an exception is set. */
