@@ -11,7 +11,7 @@ variable scoping and usage in different contexts.
 """
 
 import contextlib
-from test.support import check_syntax_error
+from test.support import check_syntax_error, cpython_only
 from test.support.warnings_helper import check_warnings
 from types import SimpleNamespace
 import unittest
@@ -203,6 +203,27 @@ def fn():
                 pass
         self.assertIs(globals()["name_match_attr"], value)
         del name_match_attr
+
+    @cpython_only
+    def test_load_name_with_custom_key(self):
+        # Comparing keys can change the result between the locals and
+        # globals lookups, even when both namespaces are the same dict.
+        class Key:
+            calls = 0
+
+            def __hash__(self):
+                return hash("len")
+
+            def __eq__(self, other):
+                if other != "len":
+                    return False
+                self.calls += 1
+                return self.calls == 2
+
+        value = object()
+        namespace = {Key(): value}
+        exec("result = len", namespace)
+        self.assertIs(namespace["result"], value)
 
 
 def setUpModule():

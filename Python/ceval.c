@@ -3786,12 +3786,24 @@ _PyEval_LoadName(PyThreadState *tstate, _PyInterpreterFrame *frame, PyObject *na
                             "no locals found");
         return NULL;
     }
+#ifndef Py_GIL_DISABLED
+    // Module code usually has identical locals and globals. Skip the
+    // redundant probe only when comparison cannot call user code.
+    if (namespace == frame->f_globals && PyDict_CheckExact(namespace) &&
+        DK_IS_UNICODE(((PyDictObject *)namespace)->ma_keys) &&
+        PyUnicode_CheckExact(name)) {
+        goto globals;
+    }
+#endif
     if (PyMapping_GetOptionalItem(namespace, name, &value) < 0) {
         return NULL;
     }
     if (value != NULL) {
         goto found;
     }
+#ifndef Py_GIL_DISABLED
+globals:
+#endif
     namespace = frame->f_globals;
     if (PyDict_GetItemRef(namespace, name, &value) < 0) {
         return NULL;
