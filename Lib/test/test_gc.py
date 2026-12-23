@@ -593,6 +593,63 @@ class GCTests(unittest.TestCase):
 
         self.assertEqual(gc.get_referents(1, 'a', 4j), [])
 
+    @cpython_only
+    @unittest.skipIf(Py_GIL_DISABLED, "descriptors use deferred references")
+    def test_descriptor_tracking(self):
+        for descr in (str.index, list.__len__, int.real):
+            self.assertFalse(gc.is_tracked(descr))
+            self.assertEqual(gc.get_referents(descr), [descr.__objclass__])
+
+        class Owner:
+            __slots__ = ('value',)
+
+        self.assertTrue(gc.is_tracked(Owner.value))
+        ref = weakref.ref(Owner)
+        del Owner
+        gc.collect()
+        self.assertIsNone(ref())
+
+    @cpython_only
+    @unittest.skipIf(Py_GIL_DISABLED, "requires the GIL build")
+    def test_weakref_tracking(self):
+        class Owner:
+            pass
+
+        class Ref(weakref.ref):
+            pass
+
+        obj = Owner()
+        obj.loop = obj
+        plain = weakref.ref(obj)
+        seen = []
+        callback = weakref.ref(obj, seen.append)
+        subclass = Ref(obj)
+        self.assertFalse(gc.is_tracked(plain))
+        self.assertTrue(gc.is_tracked(callback))
+        self.assertTrue(gc.is_tracked(subclass))
+        del obj
+        gc.collect()
+        self.assertIsNone(plain())
+        self.assertIsNone(subclass())
+        self.assertEqual(seen, [callback])
+
+    @cpython_only
+    @unittest.skipIf(Py_GIL_DISABLED, "requires the GIL build")
+    def test_code_tracking(self):
+        code = compile("lambda: 42", "<test>", "eval")
+        self.assertFalse(gc.is_tracked(code.co_consts[0]))
+        self.assertFalse(gc.is_tracked(code))
+
+        # CodeType.replace accepts mutable constants, including cycles.
+        items = []
+        cyclic = code.replace(co_consts=(items,))
+        self.assertTrue(gc.is_tracked(cyclic))
+        items.append(cyclic)
+        ref = weakref.ref(cyclic)
+        del cyclic, items
+        gc.collect()
+        self.assertIsNone(ref())
+
     def test_is_tracked(self):
         # Atomic built-in types are not tracked, user-defined objects and
         # mutable containers are.
