@@ -1308,6 +1308,82 @@ PyMarshal_WriteObjectToFile(PyObject *x, FILE *fp, int version)
     Py_DECREF(str);
 }
 
+#if defined(__linux__) && !defined(Py_GIL_DISABLED)
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define CODE_IMAGE 1
+#endif
+
+typedef struct {
+    char *start;
+    Py_ssize_t size;
+    Py_ssize_t payload;
+    char *cursor;
+    char *limit;
+    int used;
+} CodeImage;
+
+typedef struct {
+    PyObject *owner;
+    CodeImage *image;
+    PyObject *output;
+    char *scratch;
+    Py_ssize_t capacity;
+} ImageReader;
+
+extern void _PyCode_Quicken(_Py_CODEUNIT *, Py_ssize_t, int, int);
+
+static PyCodeObject *
+image_code(struct _PyCodeConstructor *con, ImageReader *r)
+{
+    Py_ssize_t n = PyBytes_GET_SIZE(con->code);
+    if (!r || n < 128 || !(con->flags & CO_OPTIMIZED)) {
+        return _PyCode_New(con);
+    }
+    if (r->output) {
+        PyCodeObject *co = _PyCode_New(con);
+        if (!co) {
+            return NULL;
+        }
+        Py_ssize_t pos = PyByteArray_GET_SIZE(r->output);
+        if (n > PY_SSIZE_T_MAX - pos || PyByteArray_Resize(r->output, pos + n) < 0) {
+            Py_DECREF(co);
+            if (!PyErr_Occurred()) {
+                PyErr_NoMemory();
+            }
+            return NULL;
+        }
+        memcpy(PyByteArray_AS_STRING(r->output) + pos, _PyCode_CODE(co), n);
+        return co;
+    }
+    CodeImage *im = r->image;
+    if (im->limit - im->cursor < n) {
+        im->cursor = im->limit;
+        return _PyCode_New(con);
+    }
+    char *ptr = im->cursor;
+    im->cursor += n;
+    if (n > r->capacity) {
+        char *scratch = PyMem_Realloc(r->scratch, n);
+        if (!scratch) {
+            return (PyCodeObject *)PyErr_NoMemory();
+        }
+        r->scratch = scratch;
+        r->capacity = n;
+    }
+    // Never use an image whose instructions or initial counters differ.
+    memcpy(r->scratch, PyBytes_AS_STRING(con->code), n);
+    _PyCode_Quicken((_Py_CODEUNIT *)r->scratch, n / sizeof(_Py_CODEUNIT),
+                    _PyInterpreterState_GET()->opt_config.specialization_enabled,
+                    con->flags);
+    if (memcmp(ptr, r->scratch, n)) {
+        return _PyCode_New(con);
+    }
+    _PyMappedCode view = {(_Py_CODEUNIT *)ptr, r->owner};
+    return _PyCode_NewMapped(con, &view);
+}
+
 typedef struct {
     FILE *fp;
     int depth;
@@ -1318,6 +1394,7 @@ typedef struct {
     Py_ssize_t buf_size;
     PyObject *refs;  /* a list */
     int allow_code;
+    ImageReader *image;
 } RFILE;
 
 static const char *
@@ -2183,7 +2260,7 @@ r_object(RFILE *p)
                 goto code_error;
             }
 
-            v = (PyObject *)_PyCode_New(&con);
+            v = (PyObject *)image_code(&con, p->image);
             if (v == NULL) {
                 goto code_error;
             }
@@ -2292,7 +2369,7 @@ read_object(RFILE *p)
 int
 PyMarshal_ReadShortFromFile(FILE *fp)
 {
-    RFILE rf;
+    RFILE rf = {0};
     int res;
     assert(fp);
     rf.readable = NULL;
@@ -2308,7 +2385,7 @@ PyMarshal_ReadShortFromFile(FILE *fp)
 long
 PyMarshal_ReadLongFromFile(FILE *fp)
 {
-    RFILE rf;
+    RFILE rf = {0};
     long res;
     rf.fp = fp;
     rf.readable = NULL;
@@ -2379,7 +2456,7 @@ PyMarshal_ReadLastObjectFromFile(FILE *fp)
 PyObject *
 PyMarshal_ReadObjectFromFile(FILE *fp)
 {
-    RFILE rf;
+    RFILE rf = {0};
     PyObject *result;
     rf.allow_code = 1;
     rf.fp = fp;
@@ -2400,7 +2477,7 @@ PyMarshal_ReadObjectFromFile(FILE *fp)
 PyObject *
 PyMarshal_ReadObjectFromString(const char *str, Py_ssize_t len)
 {
-    RFILE rf;
+    RFILE rf = {0};
     PyObject *result;
     rf.allow_code = 1;
     rf.fp = NULL;
@@ -2526,7 +2603,7 @@ marshal_load_impl(PyObject *module, PyObject *file, int allow_code)
 /*[clinic end generated code: output=0c1aaf3546ae3ed3 input=2dca7b570653b82f]*/
 {
     PyObject *data, *result;
-    RFILE rf;
+    RFILE rf = {0};
 
     /*
      * Make a call to the read method, but read zero bytes.
@@ -2609,7 +2686,7 @@ static PyObject *
 marshal_loads_impl(PyObject *module, Py_buffer *bytes, int allow_code)
 /*[clinic end generated code: output=62c0c538d3edc31f input=286f1dbd6811d2ad]*/
 {
-    RFILE rf;
+    RFILE rf = {0};
     char *s = bytes->buf;
     Py_ssize_t n = bytes->len;
     PyObject* result;
@@ -2626,7 +2703,133 @@ marshal_loads_impl(PyObject *module, Py_buffer *bytes, int allow_code)
     return result;
 }
 
+#ifdef CODE_IMAGE
+#define IMAGE_NAME "marshal.private_code_image"
+static void
+release_image(PyObject *owner)
+{
+    CodeImage *im = PyCapsule_GetPointer(owner, IMAGE_NAME);
+    if (im) {
+        munmap(im->start, im->size);
+        PyMem_Free(im);
+    }
+}
+
+static PyObject *
+open_image(PyObject *self, PyObject *args)
+{
+    int fd, use_image;
+    if (!PyArg_ParseTuple(args, "ip", &fd, &use_image)) {
+        return NULL;
+    }
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 8192 ||
+        st.st_size > PY_SSIZE_T_MAX) {
+        Py_RETURN_NONE;
+    }
+    Py_ssize_t size = st.st_size;
+    char *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    if (p == MAP_FAILED) {
+        Py_RETURN_NONE;
+    }
+    CodeImage *im = PyMem_Calloc(1, sizeof(*im));
+    if (!im) {
+        munmap(p, size);
+        return PyErr_NoMemory();
+    }
+    im->start = p;
+    im->payload = im->size = size;
+    if (use_image && !memcmp(p + size - 8, "CPIMG001", 8)) {
+        uint64_t offset;
+        memcpy(&offset, p + size - 16, 8);
+        if (offset >= 16 && offset <= (uint64_t)(size - 16) && offset % 8 == 0) {
+            im->payload = (Py_ssize_t)offset;
+            im->cursor = p + offset;
+            im->limit = p + size - 16;
+        }
+    }
+    PyObject *owner = PyCapsule_New(im, IMAGE_NAME, release_image);
+    if (!owner) {
+        munmap(p, size);
+        PyMem_Free(im);
+        return NULL;
+    }
+    return Py_BuildValue("(y#N)", p, (Py_ssize_t)16, owner);
+}
+
+static PyObject *
+read_image(PyObject *self, PyObject *owner)
+{
+    CodeImage *im = PyCapsule_GetPointer(owner, IMAGE_NAME);
+    if (!im) {
+        return NULL;
+    }
+    if (im->used) {
+        PyErr_SetString(PyExc_ValueError, "code image already loaded");
+        return NULL;
+    }
+    im->used = 1;
+    ImageReader r = {.owner = owner, .image = im};
+    RFILE rf = {.ptr = im->start + 16, .end = im->start + im->payload,
+                .allow_code = 1, .image = im->cursor ? &r : NULL};
+    rf.refs = PyList_New(0);
+    if (!rf.refs) {
+        return NULL;
+    }
+    PyObject *result = read_object(&rf);
+    Py_DECREF(rf.refs);
+    PyMem_Free(r.scratch);
+    // Drop the canonical marshal stream once only instruction pages are
+    // needed. Never release part of a page containing a live instruction.
+    if (im->cursor != NULL) {
+        long page = sysconf(_SC_PAGESIZE);
+        if (page > 0) {
+            Py_ssize_t prefix = im->payload - im->payload % page;
+            if (prefix && munmap(im->start, prefix) == 0) {
+                im->start += prefix;
+                im->size -= prefix;
+            }
+        }
+    }
+    return result;
+}
+
+static PyObject *
+build_image(PyObject *self, PyObject *blob)
+{
+    if (!PyBytes_CheckExact(blob)) {
+        PyErr_SetString(PyExc_TypeError, "expected bytes");
+        return NULL;
+    }
+    ImageReader r = {.output = PyByteArray_FromStringAndSize(NULL, 0)};
+    if (!r.output) {
+        return NULL;
+    }
+    RFILE rf = {.ptr = PyBytes_AS_STRING(blob),
+                .end = PyBytes_AS_STRING(blob) + PyBytes_GET_SIZE(blob),
+                .allow_code = 1, .image = &r};
+    rf.refs = PyList_New(0);
+    if (!rf.refs) {
+        Py_DECREF(r.output);
+        return NULL;
+    }
+    PyObject *result = read_object(&rf);
+    Py_DECREF(rf.refs);
+    if (result == NULL) {
+        Py_DECREF(r.output);
+        return NULL;
+    }
+    Py_DECREF(result);
+    return r.output;
+}
+#endif
+
 static PyMethodDef marshal_methods[] = {
+#ifdef CODE_IMAGE
+    {"_open_image", open_image, METH_VARARGS, NULL},
+    {"_read_image", read_image, METH_O, NULL},
+    {"_build_image", build_image, METH_O, NULL},
+#endif
     MARSHAL_DUMP_METHODDEF
     MARSHAL_LOAD_METHODDEF
     MARSHAL_DUMPS_METHODDEF

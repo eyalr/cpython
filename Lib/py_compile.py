@@ -168,6 +168,16 @@ def compile(file, cfile=None, dfile=None, doraise=False, optimize=-1,
             source_hash,
             (invalidation_mode == PycInvalidationMode.CHECKED_HASH),
         )
+    if sys._xoptions.get('mapped_pyc') == 'build' and len(bytecode) >= 8192:
+        import marshal
+        if hasattr(marshal, '_build_image'):
+            arena = marshal._build_image(bytes(bytecode[16:]))
+            if len(arena) >= 4096:
+                bytecode.extend(bytes(-len(bytecode) % 4096))
+                offset = len(bytecode)
+                bytecode.extend(arena)
+                bytecode.extend(offset.to_bytes(8, sys.byteorder))
+                bytecode.extend(b'CPIMG001')
     mode = importlib._bootstrap_external._calc_mode(file)
     importlib._bootstrap_external._write_atomic(cfile, bytecode, mode)
     return cfile

@@ -498,9 +498,9 @@ def _validate_hash_pyc(data, source_hash, name, exc_details):
         )
 
 
-def _compile_bytecode(data, name=None, bytecode_path=None, source_path=None):
+def _compile_bytecode(data, name=None, bytecode_path=None, source_path=None, image=None):
     """Compile bytecode as found in a pyc."""
-    code = marshal.loads(data)
+    code = marshal.loads(data) if image is None else marshal._read_image(image[1])
     if isinstance(code, _code_type):
         _bootstrap._verbose_message('code object from {!r}', bytecode_path)
         if source_path is not None:
@@ -839,7 +839,20 @@ class SourceLoader(_LoaderBasics):
             else:
                 source_mtime = int(st['mtime'])
                 try:
-                    data = self.get_data(bytecode_path)
+                    image = None
+                    mode = sys._xoptions.get("mapped_pyc")
+                    if (mode and type(self) is SourceFileLoader
+                            and hasattr(marshal, "_open_image")
+                            and getattr(self.get_data, "__func__", None) is FileLoader.get_data):
+                        with _io.open_code(str(bytecode_path)) as file:
+                            if type(file) is _io.BufferedReader and type(file.raw) is _io.FileIO:
+                                image = marshal._open_image(file.fileno(), mode != "read")
+                            if image is None:
+                                data = file.read()
+                            else:
+                                data = image[0]
+                    else:
+                        data = self.get_data(bytecode_path)
                 except OSError:
                     pass
                 else:
@@ -877,7 +890,7 @@ class SourceLoader(_LoaderBasics):
                         _bootstrap._verbose_message('{} matches {}', bytecode_path,
                                                     source_path)
                         return _compile_bytecode(bytes_data, name=fullname,
-                                                 bytecode_path=bytecode_path,
+                                                 bytecode_path=bytecode_path, image=image,
                                                  source_path=source_path)
         if source_bytes is None:
             source_bytes = self.get_data(source_path)

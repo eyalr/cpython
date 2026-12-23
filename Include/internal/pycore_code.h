@@ -13,7 +13,26 @@ extern "C" {
 #include "pycore_tstate.h"      // _PyThreadStateImpl
 
 
-#define _PyCode_CODE(CO) _Py_RVALUE((_Py_CODEUNIT *)(CO)->co_code_adaptive)
+typedef struct {
+    _Py_CODEUNIT *instructions;
+    PyObject *owner;
+} _PyMappedCode;
+
+static inline _Py_CODEUNIT *
+_PyCode_Instructions(const PyCodeObject *co)
+{
+#if defined(__GNUC__)
+    if (__builtin_expect(co->_co_mapped, 0)) {
+#else
+    if (co->_co_mapped) {
+#endif
+        _Py_CODEUNIT *ptr;
+        memcpy(&ptr, co->co_code_adaptive, sizeof(ptr));
+        return ptr;
+    }
+    return (_Py_CODEUNIT *)co->co_code_adaptive;
+}
+#define _PyCode_CODE(CO) _PyCode_Instructions((const PyCodeObject *)(CO))
 #define _PyCode_NBYTES(CO) (Py_SIZE(CO) * (Py_ssize_t)sizeof(_Py_CODEUNIT))
 
 
@@ -263,6 +282,7 @@ struct _PyCodeConstructor {
 // (See the comments in https://github.com/python/cpython/pull/26258.)
 extern int _PyCode_Validate(struct _PyCodeConstructor *);
 extern PyCodeObject* _PyCode_New(struct _PyCodeConstructor *);
+extern PyCodeObject* _PyCode_NewMapped(struct _PyCodeConstructor *, _PyMappedCode *);
 
 
 /* Private API */

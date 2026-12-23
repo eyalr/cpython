@@ -1653,5 +1653,57 @@ class ErrorNotesTestCase(unittest.TestCase):
                 self.assertEqual(cm.exception.__notes__, notes)
 
 
+@unittest.skipUnless(hasattr(marshal, '_open_image'), 'requires mapped pyc support')
+class MappedCodeTests(unittest.TestCase):
+    def make_image(self):
+        source = ('def f(x):\n' + '    x = (x + 1) % 13\n' * 40 +
+                  '    return x\n')
+        blob = marshal.dumps(compile(source, '<image>', 'exec'))
+        arena = marshal._build_image(blob)
+        self.assertGreater(len(arena), 128)
+        return (bytes(16) + blob + bytes(8192 - len(blob) - 16) + arena +
+                (8192).to_bytes(8, sys.byteorder) + b'CPIMG001')
+
+    def load(self, image):
+        import tempfile
+        with tempfile.TemporaryFile() as f:
+            f.write(image)
+            f.flush()
+            header, owner = marshal._open_image(f.fileno(), True)
+            self.assertEqual(header, bytes(16))
+            code = marshal._read_image(owner)
+            with self.assertRaises(ValueError):
+                marshal._read_image(owner)
+        ns = {}
+        exec(code, ns)
+        return ns['f']
+
+    def test_private_instructions(self):
+        image = self.make_image()
+        f = self.load(image)
+        g = self.load(image)
+        self.assertTrue(f.__code__._co_mapped)
+        before = g.__code__._co_code_adaptive
+        for i in range(100):
+            self.assertEqual(f(i), (i + 40) % 13)
+        self.assertEqual(g.__code__._co_code_adaptive, before)
+        self.assertEqual(g.__code__, f.__code__)
+        self.assertEqual(hash(g.__code__), hash(f.__code__))
+        self.assertEqual(g.__code__, marshal.loads(marshal.dumps(f.__code__)))
+        self.assertEqual(f.__code__.replace(), f.__code__)
+        self.assertFalse(f.__code__.replace()._co_mapped)
+        self.assertEqual(list(f.__code__.co_lines()), list(g.__code__.co_lines()))
+
+    def test_mismatch(self):
+        image = bytearray(self.make_image())
+        image[8192] ^= 1
+        f = self.load(image)
+        self.assertFalse(f.__code__._co_mapped)
+        self.assertEqual(f(1), 2)
+        for offset in (0, 8193, len(image) + 1):
+            image[slice(-16, -8)] = offset.to_bytes(8, sys.byteorder)
+            self.assertFalse(self.load(image).__code__._co_mapped)
+
+
 if __name__ == "__main__":
     unittest.main()

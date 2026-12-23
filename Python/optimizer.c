@@ -599,7 +599,7 @@ add_to_trace(
 #endif
 
 #define INSTR_IP(INSTR, CODE) \
-    ((uint32_t)((INSTR) - ((_Py_CODEUNIT *)(CODE)->co_code_adaptive)))
+    ((uint32_t)((INSTR) - _PyCode_CODE(CODE)))
 
 
 /* Branch penalty: 0 for a fully biased branch and FITNESS_BRANCH_BALANCED for

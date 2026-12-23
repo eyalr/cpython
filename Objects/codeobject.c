@@ -516,7 +516,7 @@ static _PyCodeArray * _PyCodeArray_New(Py_ssize_t size);
 #endif
 
 static int
-init_code(PyCodeObject *co, struct _PyCodeConstructor *con)
+init_code(PyCodeObject *co, struct _PyCodeConstructor *con, _PyMappedCode *image)
 {
     int nlocalsplus = (int)PyTuple_GET_SIZE(con->localsplusnames);
     int nlocals, ncellvars, nfreevars;
@@ -572,8 +572,15 @@ init_code(PyCodeObject *co, struct _PyCodeConstructor *con)
     co->_co_cached = NULL;
     co->co_executors = NULL;
 
-    memcpy(_PyCode_CODE(co), PyBytes_AS_STRING(con->code),
-           PyBytes_GET_SIZE(con->code));
+    co->_co_mapped = image != NULL;
+    if (image) {
+        Py_INCREF(image->owner);
+        memcpy(co->co_code_adaptive, image, sizeof(*image));
+    }
+    else {
+        memcpy(co->co_code_adaptive, PyBytes_AS_STRING(con->code),
+               PyBytes_GET_SIZE(con->code));
+    }
 #ifdef Py_GIL_DISABLED
     co->co_tlbc = _PyCodeArray_New(INITIAL_SPECIALIZED_CODE_SIZE);
     if (co->co_tlbc == NULL) {
@@ -596,7 +603,9 @@ init_code(PyCodeObject *co, struct _PyCodeConstructor *con)
     int enable_counters = interp->config.tlbc_enabled && interp->opt_config.specialization_enabled;
     _PyCode_Quicken(_PyCode_CODE(co), Py_SIZE(co), enable_counters, co->co_flags);
 #else
-    _PyCode_Quicken(_PyCode_CODE(co), Py_SIZE(co), interp->opt_config.specialization_enabled, co->co_flags);
+    if (!image) {
+        _PyCode_Quicken(_PyCode_CODE(co), Py_SIZE(co), interp->opt_config.specialization_enabled, co->co_flags);
+    }
 #endif
     notify_code_watchers(PY_CODE_EVENT_CREATE, co);
     return 0;
@@ -719,6 +728,12 @@ error:
 PyCodeObject *
 _PyCode_New(struct _PyCodeConstructor *con)
 {
+    return _PyCode_NewMapped(con, NULL);
+}
+
+PyCodeObject *
+_PyCode_NewMapped(struct _PyCodeConstructor *con, _PyMappedCode *image)
+{
     if (intern_code_constants(con) < 0) {
         return NULL;
     }
@@ -735,7 +750,8 @@ _PyCode_New(struct _PyCodeConstructor *con)
     }
 
     Py_ssize_t size = PyBytes_GET_SIZE(con->code) / sizeof(_Py_CODEUNIT);
-    PyCodeObject *co = PyObject_GC_NewVar(PyCodeObject, &PyCode_Type, size);
+    Py_ssize_t allocated = image ? (Py_ssize_t)(sizeof(*image) / sizeof(_Py_CODEUNIT)) : size;
+    PyCodeObject *co = PyObject_GC_NewVar(PyCodeObject, &PyCode_Type, allocated);
     if (co == NULL) {
         Py_XDECREF(replacement_locations);
         PyErr_NoMemory();
@@ -746,7 +762,8 @@ _PyCode_New(struct _PyCodeConstructor *con)
     co->_co_unique_id = _Py_INVALID_UNIQUE_ID;
 #endif
 
-    if (init_code(co, con) < 0) {
+    Py_SET_SIZE(co, size);
+    if (init_code(co, con, image) < 0) {
         Py_XDECREF(replacement_locations);
         Py_DECREF(co);
         return NULL;
@@ -2436,6 +2453,11 @@ code_dealloc(PyObject *self)
     Py_XDECREF(co->co_filename);
     Py_XDECREF(co->co_name);
     Py_XDECREF(co->co_qualname);
+    if (co->_co_mapped) {
+        _PyMappedCode image;
+        memcpy(&image, co->co_code_adaptive, sizeof(image));
+        Py_DECREF(image.owner);
+    }
     Py_XDECREF(co->co_linetable);
     Py_XDECREF(co->co_exceptiontable);
 #ifdef Py_GIL_DISABLED
@@ -2640,6 +2662,7 @@ static PyMemberDef code_memberlist[] = {
     {"co_name",            _Py_T_OBJECT, OFF(co_name),            Py_READONLY},
     {"co_qualname",        _Py_T_OBJECT, OFF(co_qualname),        Py_READONLY},
     {"co_firstlineno",     Py_T_INT,     OFF(co_firstlineno),     Py_READONLY},
+    {"_co_mapped", Py_T_INT, OFF(_co_mapped), Py_READONLY},
     {"co_linetable",       _Py_T_OBJECT, OFF(co_linetable),       Py_READONLY},
     {"co_exceptiontable",  _Py_T_OBJECT, OFF(co_exceptiontable),  Py_READONLY},
     {NULL}      /* Sentinel */
@@ -2671,7 +2694,7 @@ static PyObject *
 code_getcodeadaptive(PyObject *self, void *closure)
 {
     PyCodeObject *code = _PyCodeObject_CAST(self);
-    return PyBytes_FromStringAndSize(code->co_code_adaptive,
+    return PyBytes_FromStringAndSize((const char *)_PyCode_CODE(code),
                                      _PyCode_NBYTES(code));
 }
 
@@ -2697,7 +2720,8 @@ static PyObject *
 code_sizeof(PyObject *self, PyObject *Py_UNUSED(args))
 {
     PyCodeObject *co = _PyCodeObject_CAST(self);
-    size_t res = _PyObject_VAR_SIZE(Py_TYPE(co), Py_SIZE(co));
+    size_t res = _PyObject_VAR_SIZE(Py_TYPE(co), co->_co_mapped ?
+        sizeof(_PyMappedCode) / sizeof(_Py_CODEUNIT) : (size_t)Py_SIZE(co));
     _PyCodeObjectExtra *co_extra = (_PyCodeObjectExtra*) co->co_extra;
     if (co_extra != NULL) {
         res += sizeof(_PyCodeObjectExtra);
