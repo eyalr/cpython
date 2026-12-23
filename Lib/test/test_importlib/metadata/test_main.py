@@ -9,7 +9,7 @@ try:
     import pyfakefs.fake_filesystem_unittest as ffs
 except ImportError:
     from .stubs import fake_filesystem_unittest as ffs
-from test.support import os_helper
+from test.support import import_helper, os_helper
 
 from importlib.metadata import (
     Distribution,
@@ -27,6 +27,14 @@ from importlib.metadata import (
 
 from . import fixtures
 from ._path import Symlink
+
+
+class TestImports(unittest.TestCase):
+    def test_no_annotationlib(self):
+        import_helper.ensure_lazy_imports(
+            "importlib.metadata", {"annotationlib"},
+            additional_code="importlib.metadata.Pair.parse('foo = bar')",
+        )
 
 
 class BasicTests(fixtures.DistInfoPkg, unittest.TestCase):
