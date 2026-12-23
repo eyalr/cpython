@@ -2,13 +2,13 @@
 
 import sys
 import functools
-import difflib
-import pprint
+lazy import difflib
+lazy import pprint
 import re
 import warnings
 import collections
 import contextlib
-import traceback
+lazy import traceback
 import time
 import types
 

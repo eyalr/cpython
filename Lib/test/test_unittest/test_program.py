@@ -247,6 +247,21 @@ class FakeRunner(object):
 @support.requires_subprocess()
 class TestCommandLineArgs(unittest.TestCase):
 
+    def test_import_dependencies(self):
+        from test.support.script_helper import assert_python_ok
+
+        # Check before the test runner imports its own dependencies.
+        _, out, _ = assert_python_ok('-S', '-c', """
+import sys
+before = set(sys.modules)
+import unittest
+unittest.TestCase().assertEqual([1], [1])
+unused = {'argparse', 'difflib', 'inspect', 'pprint', 'traceback'}
+print(sorted(unused & (sys.modules.keys() - before)))
+""")
+        self.assertEqual(out.strip(), b'[]')
+
+
     def setUp(self):
         self.program = InitialisableProgram()
         self.program.createTests = lambda: None

@@ -27,14 +27,14 @@ __all__ = (
 import contextlib
 import io
 import inspect
-import pprint
+lazy import pprint
 import sys
 import builtins
-import pkgutil
+lazy import pkgutil
 from inspect import iscoroutinefunction
 import threading
 from annotationlib import Format
-from dataclasses import fields, is_dataclass
+lazy from dataclasses import fields, is_dataclass
 from types import CodeType, LazyImportType, ModuleType, MethodType
 from unittest.util import safe_repr
 from functools import wraps, partial

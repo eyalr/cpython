@@ -1,7 +1,7 @@
 """Unittest main program"""
 
 import sys
-import argparse
+lazy import argparse
 import os
 
 from . import loader, runner
