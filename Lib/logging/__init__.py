@@ -26,8 +26,8 @@ To use, simply 'import logging' and log away!
 import sys, os, time, io, re, traceback, warnings, weakref, collections.abc
 
 from types import GenericAlias
-from string import Template
-from string import Formatter as StrFormatter
+from _string import formatter_parser as _formatter_parser
+lazy from string import Template
 
 
 __all__ = ['BASIC_FORMAT', 'BufferingFormatter', 'CRITICAL', 'DEBUG', 'ERROR',
@@ -434,10 +434,6 @@ def makeLogRecord(dict):
 #---------------------------------------------------------------------------
 #   Formatter classes and functions
 #---------------------------------------------------------------------------
-_str_formatter = StrFormatter()
-del StrFormatter
-
-
 class PercentStyle(object):
 
     default_format = '%(message)s'
@@ -490,7 +486,7 @@ class StrFormatStyle(PercentStyle):
         """Validate the input format, ensure it is the correct string formatting style"""
         fields = set()
         try:
-            for _, fieldname, spec, conversion in _str_formatter.parse(self._fmt):
+            for _, fieldname, spec, conversion in _formatter_parser(self._fmt):
                 if fieldname:
                     if not self.field_spec.match(fieldname):
                         raise ValueError('invalid field name/expression: %r' % fieldname)
