@@ -141,8 +141,16 @@ def compile(file, cfile=None, dfile=None, doraise=False, optimize=-1,
     loader = importlib.machinery.SourceFileLoader('<py_compile>', file)
     source_bytes = loader.get_data(file)
     try:
-        code = loader.source_to_code(source_bytes, dfile or file,
-                                     _optimize=optimize)
+        if ('pyc_regex' in sys._xoptions and b'.compile' in source_bytes
+                and sys.implementation.name == 'cpython'):
+            from _imp import _compile_with_candidates
+            from _pyc_regex import prepare
+            code, tree = _compile_with_candidates(source_bytes, dfile or file, optimize)
+            code = prepare(code, tree)
+            del tree
+        else:
+            code = loader.source_to_code(source_bytes, dfile or file,
+                                         _optimize=optimize)
     except Exception as err:
         py_exc = PyCompileError(err.__class__, err, dfile or file)
         if quiet < 2:
@@ -151,9 +159,6 @@ def compile(file, cfile=None, dfile=None, doraise=False, optimize=-1,
             else:
                 sys.stderr.write(py_exc.msg + '\n')
         return
-    if 'pyc_regex' in sys._xoptions and b'.compile' in source_bytes:
-        from _pyc_regex import prepare
-        code = prepare(code, source_bytes, dfile or file)
     try:
         dirname = os.path.dirname(cfile)
         if dirname:

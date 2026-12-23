@@ -403,5 +403,40 @@ class RegexProgramTests(unittest.TestCase):
         self.assertTrue(ns['p'].fullmatch('uniquex'))
 
 
+    def test_single_parse(self):
+        import ast
+        import re
+        from unittest.mock import patch
+
+        # Patterns in collections and nested classes share the module cache.
+        with patch.object(ast, 'parse', side_effect=AssertionError):
+            code = self.compile_module(
+                "import re\n"
+                "class Holder:\n"
+                "    table = {'one': re.compile('cached-one')}\n"
+                "items = [re.compile('cached-two')]\n"
+                "more = {re.compile('cached-three')}\n"
+            )
+        re.purge()
+        self.addCleanup(re.purge)
+        with patch.object(re._compiler, 'compile', side_effect=AssertionError):
+            exec(code, {})
+
+    def test_source_handling(self):
+        from _imp import _compile_with_candidates
+
+        source = b"# coding: latin1\nimport re\np = re.compile('\xe9')\n"
+        for level in (-1, 0, 1, 2):
+            code, _ = _compile_with_candidates(source, "x.py", level)
+            expected = compile(source, "x.py", "exec", dont_inherit=True,
+                               optimize=level)
+            self.assertEqual(code, expected)
+        for invalid in (b"re.compile(\0)", b"p = re.compile("):
+            with self.assertRaises(SyntaxError):
+                _compile_with_candidates(invalid, "x.py", 0)
+        with self.assertRaises(ValueError):
+            _compile_with_candidates(source, "x.py", 3)
+
+
 if __name__ == "__main__":
     unittest.main()

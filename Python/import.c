@@ -1,6 +1,10 @@
 /* Module definition and import implementation */
 
 #include "Python.h"
+#include "pycore_ast.h"
+#include "pycore_compile.h"
+#include "pycore_parser.h"
+#include "pycore_pythonrun.h"
 #include "pycore_audit.h"         // _PySys_Audit()
 #include "pycore_ceval.h"
 #include "pycore_critical_section.h"  // Py_BEGIN_CRITICAL_SECTION()
@@ -5592,7 +5596,146 @@ _imp__set_lazy_attributes_impl(PyObject *module, PyObject *modobj,
 PyDoc_STRVAR(doc_imp,
 "(Extremely) low-level import machinery bits as used by importlib.");
 
+/* After code generation, retain a small view of the module's statements
+   for py_compile. Never visit function bodies or execute target code. */
+static asdl_stmt_seq *
+candidate_body(asdl_stmt_seq *body, PyArena *arena)
+{
+    asdl_stmt_seq *out = _Py_asdl_stmt_seq_new(asdl_seq_LEN(body), arena);
+    if (out == NULL) {
+        return NULL;
+    }
+    Py_ssize_t n = 0;
+    for (Py_ssize_t i = 0; i < asdl_seq_LEN(body); i++) {
+        stmt_ty s = asdl_seq_GET(body, i);
+        expr_ty value;
+        switch (s->kind) {
+        case ClassDef_kind: {
+            asdl_stmt_seq *inner = candidate_body(s->v.ClassDef.body, arena);
+            if (inner == NULL) {
+                return NULL;
+            }
+            if (asdl_seq_LEN(inner) == 0) {
+                continue;
+            }
+            stmt_ty copy = _PyArena_Malloc(arena, sizeof(*copy));
+            if (copy == NULL) {
+                PyErr_NoMemory();
+                return NULL;
+            }
+            *copy = *s;
+            copy->v.ClassDef.body = inner;
+            asdl_seq_SET(out, n, copy);
+            n++;
+            continue;
+        }
+        case Assign_kind:
+            value = s->v.Assign.value;
+            break;
+        case AnnAssign_kind:
+            value = s->v.AnnAssign.value;
+            break;
+        case Expr_kind:
+            value = s->v.Expr.value;
+            break;
+        default:
+            continue;
+        }
+        if (value == NULL) {
+            continue;
+        }
+        switch (value->kind) {
+        case Call_kind:
+        case Attribute_kind:
+        case Name_kind:
+        case Constant_kind:
+        case BinOp_kind:
+        case Subscript_kind:
+        case Dict_kind:
+        case List_kind:
+        case Tuple_kind:
+        case Set_kind:
+            asdl_seq_SET(out, n, s);
+            n++;
+            break;
+        default:
+            break;
+        }
+    }
+    out->size = n;
+    return out;
+}
+
+static PyObject *
+compile_with_candidates(PyObject *self, PyObject *args)
+{
+    PyObject *src, *filename;
+    int optimize;
+    if (!PyArg_ParseTuple(args, "O!O&i:_compile_with_candidates",
+                          &PyBytes_Type, &src, PyUnicode_FSDecoder, &filename,
+                          &optimize)) {
+        return NULL;
+    }
+    if (optimize < -1 || optimize > 2) {
+        Py_DECREF(filename);
+        PyErr_SetString(PyExc_ValueError, "compile(): invalid optimize value");
+        return NULL;
+    }
+    PyObject *result = NULL, *source_copy = NULL, *incomplete = NULL;
+    PyCompilerFlags flags = _PyCompilerFlags_INIT;
+    PyArena *arena = _PyArena_New();
+    if (arena == NULL) {
+        Py_DECREF(filename);
+        return NULL;
+    }
+    const char *str = _Py_SourceAsString(src, "compile", "bytes", &flags,
+                                         &source_copy);
+    if (str == NULL) {
+        goto done;
+    }
+    mod_ty mod = _PyParser_ASTFromString(str, filename, Py_file_input, &flags,
+                                         arena, NULL, &incomplete);
+    if (mod == NULL || incomplete != NULL) {
+        goto done;
+    }
+#ifdef Py_GIL_DISABLED
+    _PyThreadStateImpl *tstate = (_PyThreadStateImpl *)_PyThreadState_GET();
+    tstate->suppress_co_const_immortalization++;
+#endif
+    PyCodeObject *code = _PyAST_Compile(mod, filename, &flags, optimize,
+                                        arena, NULL);
+#ifdef Py_GIL_DISABLED
+    tstate->suppress_co_const_immortalization--;
+#endif
+    if (code == NULL) {
+        goto done;
+    }
+    asdl_stmt_seq *body = candidate_body(mod->v.Module.body, arena);
+    if (body != NULL) {
+        struct _mod view = *mod;
+        view.v.Module.body = body;
+        PyObject *tree = PyAST_mod2obj(&view);
+        if (tree != NULL) {
+            result = PyTuple_Pack(2, code, tree);
+            Py_DECREF(tree);
+        }
+    }
+    Py_DECREF(code);
+done:
+    Py_XDECREF(source_copy);
+    Py_DECREF(filename);
+    _PyArena_Free(arena);
+    if (incomplete && !PyErr_Occurred()) {
+        PyErr_SetRaisedException(incomplete);
+    }
+    else {
+        Py_XDECREF(incomplete);
+    }
+    return result;
+}
+
 static PyMethodDef imp_methods[] = {
+    {"_compile_with_candidates", compile_with_candidates, METH_VARARGS, NULL},
     _IMP_EXTENSION_SUFFIXES_METHODDEF
     _IMP_LOCK_HELD_METHODDEF
     _IMP_ACQUIRE_LOCK_METHODDEF

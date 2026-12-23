@@ -73,7 +73,7 @@ def _program(pattern, flags):
     return pattern, flags, _sre.MAGIC, data
 
 
-def prepare(code, source, filename):
+def prepare(code, tree):
     entries = {}
     work = 0
 
@@ -122,7 +122,7 @@ def prepare(code, source, filename):
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         try:
-            scan(ast.parse(source, filename).body, {})
+            scan(tree.body, {})
         except (SyntaxError, Warning, RecursionError):
             return code
     if not entries:
