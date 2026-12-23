@@ -14869,6 +14869,12 @@ mod_ty PyAST_obj2mod(PyObject* ast, PyArena* arena, int mode)
 
 int PyAST_Check(PyObject* obj)
 {
+    // Compiling source text should not initialize the Python AST types.
+    // Keep the instance check for subclasses that can override __class__.
+    if (PyUnicode_CheckExact(obj) || PyBytes_CheckExact(obj) ||
+        PyByteArray_CheckExact(obj) || PyMemoryView_Check(obj)) {
+        return 0;
+    }
     struct ast_state *state = get_ast_state();
     if (state == NULL) {
         return -1;

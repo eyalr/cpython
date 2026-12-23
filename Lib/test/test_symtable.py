@@ -4,6 +4,7 @@ Test the API of the symtable module.
 
 import ast
 import symtable
+import textwrap
 import warnings
 import unittest
 
@@ -814,6 +815,19 @@ class ComprehensionTests(unittest.TestCase):
 
 
 class ASTInputTests(unittest.TestCase):
+    @support.cpython_only
+    @support.requires_subprocess()
+    def test_source_without_ast_types(self):
+        assert_python_ok("-S", "-c", textwrap.dedent("""
+            import symtable
+            for source in ("x", b"x", bytearray(b"x"), memoryview(b"x")):
+                symtable.symtable(source, "<test>", "eval")
+            classes = object.__subclasses__()
+            import ast
+            if ast.AST in classes:
+                raise AssertionError("symtable initialized the AST types")
+        """))
+
     maxDiff = None
 
     def dump(self, table):
