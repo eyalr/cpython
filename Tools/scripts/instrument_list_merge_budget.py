@@ -52,9 +52,11 @@ def instrument(source):
     def count_writes(match):
         indent, name, arguments = match.groups()
         count = arguments.rsplit(', ', 1)[-1] if name.startswith('mem') else '1'
-        return (match[0] + f'\n{indent}if (ms->measure) {{\n'
-                f'{indent}    ms->measure_writes += ({count}) * '
-                '(ms->a.values != NULL ? 2 : 1);\n' + indent + '}')
+        return (f'{indent}{{\n    {match[0]}\n'
+                f'{indent}    if (ms->measure) {{\n'
+                f'{indent}        ms->measure_writes += ({count}) * '
+                '(ms->a.values != NULL ? 2 : 1);\n'
+                f'{indent}    }}\n{indent}}}')
 
     source = source[:start] + calls.sub(count_writes, bodies) + source[end:]
     source = source.replace(

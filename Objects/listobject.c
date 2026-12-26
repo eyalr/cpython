@@ -2798,7 +2798,7 @@ CopyA:
 static void
 merge_rotate(MergeState *ms, PyObject **base, Py_ssize_t na, Py_ssize_t nb)
 {
-    while (na > ms->alloced && nb > ms->alloced) {
+    while ((na > ms->alloced && nb > ms->alloced) || (na == nb && na > 0)) {
         Py_ssize_t n = Py_MIN(na, nb);
         PyObject **right = base + Py_MAX(na, nb);
         for (Py_ssize_t i = 0; i < n; i++) {
