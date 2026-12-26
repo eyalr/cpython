@@ -930,8 +930,9 @@ sre_match(SRE_STATE* state, SRE_CODE* pattern)
     return sre_ucs4_match(state, pattern, 1);
 }
 
-LOCAL(Py_ssize_t)
-sre_search(SRE_STATE* state, SRE_CODE* pattern)
+/* Keep the search loop out of the individual pattern and scanner APIs. */
+Py_NO_INLINE static Py_ssize_t
+sre_search(SRE_STATE* state, PatternObject* pattern)
 {
     if (state->charsize == 1)
         return sre_ucs1_search(state, pattern);
@@ -1063,7 +1064,7 @@ _sre_SRE_Pattern_search_impl(PatternObject *self, PyTypeObject *cls,
     INIT_TRACE(&state);
     TRACE(("|%p|%p|SEARCH\n", PatternObject_GetCode(self), state.ptr));
 
-    status = sre_search(&state, PatternObject_GetCode(self));
+    status = sre_search(&state, self);
 
     TRACE(("|%p|%p|END\n", PatternObject_GetCode(self), state.ptr));
 
@@ -1114,7 +1115,7 @@ _sre_SRE_Pattern_findall_impl(PatternObject *self, PyObject *string,
 
         state.ptr = state.start;
 
-        status = sre_search(&state, PatternObject_GetCode(self));
+        status = sre_search(&state, self);
         if (PyErr_Occurred())
             goto error;
 
@@ -1278,7 +1279,7 @@ _sre_SRE_Pattern_split_impl(PatternObject *self, PyObject *string,
 
         state.ptr = state.start;
 
-        status = sre_search(&state, PatternObject_GetCode(self));
+        status = sre_search(&state, self);
         if (PyErr_Occurred())
             goto error;
 
@@ -1478,7 +1479,7 @@ pattern_subx(_sremodulestate* module_state,
 
         state.ptr = state.start;
 
-        status = sre_search(&state, PatternObject_GetCode(self));
+        status = sre_search(&state, self);
         if (PyErr_Occurred())
             goto error;
 
@@ -1777,6 +1778,91 @@ pattern_groupindex(PyObject *op, void *Py_UNUSED(ignored))
     return PyDictProxy_New(self->groupindex);
 }
 
+#if SIZEOF_VOID_P >= 8
+/* Record a mandatory literal after a straight-line prefix of validated
+   code.  A finite width bounds how far before it a match can start. */
+static void
+pattern_find_literal(PatternObject *self)
+{
+    const SRE_CODE *code = self->code;
+    self->required_length = 0;
+    if (*code != SRE_OP_INFO || (code[2] & SRE_INFO_PREFIX)) {
+        return;
+    }
+    code += (Py_ssize_t)code[1] + 1;
+    unsigned int width = 0;
+    const SRE_CODE *repeat = NULL;
+    for (int i = 0; i < 12; i++) {
+        /* The repeated atom must end immediately before the literal.
+           Marks and assertions consume no characters. */
+        if (repeat && *code != SRE_OP_MARK && *code != SRE_OP_AT &&
+            *code != SRE_OP_LITERAL) {
+            width = UINT16_MAX;
+            repeat = NULL;
+        }
+        switch (*code) {
+        case SRE_OP_MARK:
+            code += 2;
+            break;
+        case SRE_OP_AT:
+            if (code[1] != SRE_AT_BEGINNING_LINE) {
+                return;
+            }
+            code += 2;
+            break;
+        case SRE_OP_IN:
+            code += (Py_ssize_t)code[1] + 1;
+            width++;
+            break;
+        case SRE_OP_ANY:
+        case SRE_OP_ANY_ALL:
+            code++;
+            width++;
+            break;
+        case SRE_OP_REPEAT_ONE:
+        case SRE_OP_MIN_REPEAT_ONE:
+        case SRE_OP_POSSESSIVE_REPEAT_ONE:
+            if (code[3] >= UINT16_MAX && width < UINT16_MAX &&
+                ((code[4] == SRE_OP_LITERAL && code[1] == 6) ||
+                 (code[4] == SRE_OP_IN && code[1] - 5 == code[5]))) {
+                repeat = code + 4;
+            }
+            else if (code[3] < UINT16_MAX &&
+                     ((code[4] == SRE_OP_LITERAL && code[1] == 6) ||
+                      ((code[4] == SRE_OP_ANY || code[4] == SRE_OP_ANY_ALL)
+                       && code[1] == 5) ||
+                      (code[4] == SRE_OP_IN && code[1] - 5 == code[5]))) {
+                width += code[3];
+            }
+            else {
+                width = UINT16_MAX;
+            }
+            code += (Py_ssize_t)code[1] + 1;
+            break;
+        case SRE_OP_LITERAL: {
+            if (code - self->code > UINT8_MAX) {
+                return;
+            }
+            self->required_offset = (uint8_t)(code - self->code);
+            int len = 0;
+            while (len < 16 && *code == SRE_OP_LITERAL) {
+                len++;
+                code += 2;
+            }
+            if (len >= 3) {
+                self->required_length = (uint8_t)len;
+                self->required_repeat = repeat ? (uint8_t)(repeat - self->code) : 0;
+                self->required_width = (uint16_t)Py_MIN(width, (unsigned int)UINT16_MAX);
+            }
+            return;
+        }
+        default:
+            return;
+        }
+    }
+}
+#endif
+
 static int _validate(PatternObject *self); /* Forward */
 
 /*[clinic input]
@@ -1873,6 +1959,9 @@ _sre_compile_impl(PyObject *module, PyObject *pattern, int flags,
         Py_DECREF(self);
         return NULL;
     }
+#if SIZEOF_VOID_P >= 8
+    pattern_find_literal(self);
+#endif
 
     return (PyObject*) self;
 }
@@ -3173,7 +3262,7 @@ _sre_SRE_Scanner_search_impl(ScannerObject *self, PyTypeObject *cls)
 
     state->ptr = state->start;
 
-    status = sre_search(state, PatternObject_GetCode(self->pattern));
+    status = sre_search(state, self->pattern);
     if (PyErr_Occurred()) {
         scanner_end(self);
         return NULL;
