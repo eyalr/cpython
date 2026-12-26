@@ -629,3 +629,12 @@ aliases = {
     'x_mac_simp_chinese'  : 'gb2312',
     'x_mac_trad_chinese'  : 'big5',
 }
+
+# Bind the registry to this dictionary as soon as the submodule is imported.
+# A reload of this submodule preserves the registry's original dictionary.
+import sys as _sys
+
+_registry = _sys.modules.get(__package__)
+if _registry is not None and '_aliases' not in vars(_registry):
+    _registry._aliases = aliases
+del _registry, _sys

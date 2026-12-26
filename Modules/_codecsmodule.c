@@ -1107,6 +1107,49 @@ _codecs__normalize_encoding_impl(PyObject *module, PyObject *encoding)
     return result;
 }
 
+
+#include "_codec_alias_table.h"
+
+static PyObject *
+codec_alias_lookup(PyObject *Py_UNUSED(module), PyObject *key)
+{
+    if (!PyUnicode_Check(key)) {
+        PyErr_SetString(PyExc_TypeError, "codec alias must be a string");
+        return NULL;
+    }
+    if (!PyUnicode_IS_ASCII(key)) {
+        Py_RETURN_NONE;
+    }
+
+    Py_ssize_t size;
+    const char *name = PyUnicode_AsUTF8AndSize(key, &size);
+    if (name == NULL) {
+        return NULL;
+    }
+    size_t low = 0;
+    size_t high = Py_ARRAY_LENGTH(codec_aliases);
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        const char *entry = codec_alias_strings + codec_aliases[middle].name;
+        int order = strcmp(name, entry);
+        if (order < 0) {
+            high = middle;
+        }
+        else if (order > 0) {
+            low = middle + 1;
+        }
+        else {
+            /* strcmp() can succeed on a Python string with a trailing NUL. */
+            if ((size_t)size != strlen(entry)) {
+                Py_RETURN_NONE;
+            }
+            return PyUnicode_FromString(codec_alias_strings +
+                                        codec_aliases[middle].target);
+        }
+    }
+    Py_RETURN_NONE;
+}
+
 /* --- Module API --------------------------------------------------------- */
 
 static PyMethodDef _codecs_functions[] = {
@@ -1159,6 +1202,7 @@ static PyMethodDef _codecs_functions[] = {
     _CODECS__UNREGISTER_ERROR_METHODDEF
     _CODECS_LOOKUP_ERROR_METHODDEF
     _CODECS__NORMALIZE_ENCODING_METHODDEF
+    {"_lookup_static_alias", codec_alias_lookup, METH_O, NULL},
     {NULL, NULL}                /* sentinel */
 };
 

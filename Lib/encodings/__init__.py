@@ -31,13 +31,47 @@ Written by Marc-Andre Lemburg (mal@lemburg.com).
 import codecs
 import sys
 from _codecs import _normalize_encoding
-from . import aliases
+
+try:
+    from _codecs import _lookup_static_alias
+except ImportError:
+    _lookup_static_alias = None
 
 _cache = {}
 _MAXCACHE = 500
 _unknown = '--unknown--'
 _import_tail = ['*']
-_aliases = aliases.aliases
+
+_aliases_missing = object()
+if _lookup_static_alias is None:
+    from . import aliases
+    _aliases = aliases.aliases
+elif 'encodings.aliases' in sys.modules:
+    # Re-executing the package retains its original assignment semantics.
+    _aliases = sys.modules['encodings.aliases'].aliases
+else:
+    globals().pop('_aliases', None)
+
+
+def _load_alias_module():
+    return __import__('encodings.aliases', fromlist=_import_tail)
+
+
+def __getattr__(name):
+    if name == 'aliases':
+        return _load_alias_module()
+    if name == '_aliases':
+        module = _load_alias_module()
+        return globals().get('_aliases', module.aliases)
+    if name == '__all__':
+        _load_alias_module()
+        return [key for key in globals() if not key.startswith('_')]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(globals().keys() | {'aliases', '_aliases'})
+
 
 class CodecRegistryError(LookupError, SystemError):
     pass
@@ -80,8 +114,13 @@ def search_function(encoding):
     # try in the encodings package, then at top-level.
     #
     norm_encoding = normalize_encoding(encoding)
-    aliased_encoding = _aliases.get(norm_encoding) or \
-                       _aliases.get(norm_encoding.replace('.', '_'))
+    alias_map = globals().get('_aliases', _aliases_missing)
+    if alias_map is _aliases_missing:
+        lookup_alias = _lookup_static_alias
+    else:
+        lookup_alias = alias_map.get
+    aliased_encoding = lookup_alias(norm_encoding) or \
+                       lookup_alias(norm_encoding.replace('.', '_'))
     if aliased_encoding is not None:
         modnames = [aliased_encoding,
                     norm_encoding]
@@ -146,9 +185,12 @@ def search_function(encoding):
     except AttributeError:
         pass
     else:
+        alias_map = globals().get('_aliases', _aliases_missing)
+        if alias_map is _aliases_missing:
+            alias_map = _load_alias_module().aliases
         for alias in codecaliases:
-            if alias not in _aliases:
-                _aliases[alias] = modname
+            if alias not in alias_map:
+                alias_map[alias] = modname
 
     # Return the registry entry
     return entry
