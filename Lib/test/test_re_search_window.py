@@ -130,6 +130,10 @@ class SearchWindowTests(unittest.TestCase):
                              [(997, 1001), (1998, 2002)])
             self.assertIsNone(p.search(s, 0, 1000))
             self.assertEqual(p.search(s, 998).span(), (1998, 2002))
+            alt = (c + 'b') * 512
+            self.assertIsNone(p.search(alt))
+            self.assertEqual(p.search(alt + 'x' + c * 2 + 'b').span(),
+                             (1024, 1028))
         data = b'a' * 1024 + b'aba' + b'a' * 500
         self.assertEqual(re.search(rb'[ab]aaba', data).span(), (1022, 1027))
 

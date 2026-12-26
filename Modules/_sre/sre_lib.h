@@ -1820,8 +1820,11 @@ SRE(literal_start)(const PatternObject *compiled, SRE_STATE *state,
             return width != UINT16_MAX && p - start > width ? p - width : start;
         }
         /* Search for the mismatching character at its required offset.
-           Advancing by only one start keeps overlapping literals. */
-        offset = i;
+           Keep the same offset for repeated characters so adjacent
+           candidates do not alternate between equivalent searches. */
+        if (needle[2 * i] != ch) {
+            offset = i;
+        }
         p++;
     }
     return NULL;
