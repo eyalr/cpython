@@ -1,3 +1,4 @@
+import collections
 import contextlib
 import os
 import sys
@@ -1074,6 +1075,45 @@ class TestCAPI(unittest.TestCase):
         frames = self.track(nframe=nframe)
         self.assertEqual(self.get_traceback(),
                          tracemalloc.Traceback(frames))
+
+    def test_default_domain_address_churn(self):
+        addresses = [0, -1, *range(16, 8192, 16)]
+        removed = addresses[:-32]
+        retained = addresses[-32:]
+        get_traceback = _testinternalcapi._PyTraceMalloc_GetTraceback
+        track = _testcapi.tracemalloc_track
+        untrack = _testcapi.tracemalloc_untrack
+        size = 2_000_000
+        tracemalloc.start()
+
+        for address in addresses:
+            track(0, address, size)
+        track(self.domain, 0, size)
+
+        for address in removed:
+            untrack(0, address)
+            self.assertIsNone(get_traceback(0, address))
+        for address in retained:
+            self.assertIsNotNone(get_traceback(0, address))
+
+        for address in removed:
+            track(0, address, size + 1)
+        for address in retained:
+            track(0, address, size + 2)
+
+        traces = tracemalloc.take_snapshot().traces
+        counts = collections.Counter((trace.domain, trace.size)
+                                     for trace in traces)
+        self.assertEqual(counts[0, size], 0)
+        self.assertEqual(counts[0, size + 1], len(removed))
+        self.assertEqual(counts[0, size + 2], len(retained))
+        self.assertEqual(counts[self.domain, size], 1)
+
+        tracemalloc.clear_traces()
+        self.assertIsNone(get_traceback(0, 0))
+        self.assertIsNone(get_traceback(self.domain, 0))
+        track(0, 0, size)
+        self.assertIsNotNone(get_traceback(0, 0))
 
     def check_untrack(self, release_gil):
         tracemalloc.start()

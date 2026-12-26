@@ -96,9 +96,9 @@ struct _tracemalloc_runtime_state {
        traceback_t* => traceback_t*
        Protected by the TABLES_LOCK(). */
     _Py_hashtable_t *tracebacks;
-    /* pointer (void*) => trace (trace_t*).
+    /* Default-domain address-to-trace table.
        Protected by TABLES_LOCK(). */
-    _Py_hashtable_t *traces;
+    struct tracemalloc_address_table *traces;
     /* domain (unsigned int) => traces (_Py_hashtable_t).
        Protected by TABLES_LOCK(). */
     _Py_hashtable_t *domains;

@@ -488,6 +488,168 @@ tracemalloc_create_traces_table(void)
 }
 
 
+/* Default-domain trace table. A NULL trace marks an empty slot so every
+   uintptr_t, including zero, is a valid key. All access is under tables_lock
+   except initialization and finalization. */
+typedef struct {
+    uintptr_t address;
+    trace_t *trace;
+} address_entry_t;
+
+typedef struct tracemalloc_address_table {
+    address_entry_t *entries;
+    size_t capacity;
+    size_t used;
+} address_table_t;
+
+enum { ADDRESS_TABLE_MIN_SIZE = 16 };
+
+static size_t
+address_hash(uintptr_t address)
+{
+    // Mix in high bits so aligned and regularly spaced addresses spread out.
+    uintptr_t hash = address ^ (address >> 4);
+    hash ^= hash >> 16;
+    hash *= 0x9e3779b9U;
+    return (size_t)(hash ^ (hash >> 16));
+}
+
+static address_entry_t *
+address_table_find(const address_table_t *table, uintptr_t address)
+{
+    assert(table->capacity != 0);
+    size_t mask = table->capacity - 1;
+    size_t index = address_hash(address) & mask;
+    address_entry_t *entry = &table->entries[index];
+    while (entry->trace != NULL && entry->address != address) {
+        index = (index + 1) & mask;
+        entry = &table->entries[index];
+    }
+    return entry;
+}
+
+static int
+address_table_resize(address_table_t *table, size_t capacity)
+{
+    if (capacity > SIZE_MAX / sizeof(address_entry_t)) {
+        return -1;
+    }
+    address_entry_t *entries = calloc(capacity, sizeof(*entries));
+    if (entries == NULL) {
+        return -1;
+    }
+
+    address_table_t new_table = {entries, capacity, table->used};
+    for (size_t i = 0; i < table->capacity; i++) {
+        const address_entry_t *old = &table->entries[i];
+        if (old->trace != NULL) {
+            *address_table_find(&new_table, old->address) = *old;
+        }
+    }
+    free(table->entries);
+    *table = new_table;
+    return 0;
+}
+
+static trace_t *
+address_table_get(const address_table_t *table, uintptr_t address)
+{
+    if (table->capacity == 0) {
+        return NULL;
+    }
+    return address_table_find(table, address)->trace;
+}
+
+static trace_t *
+address_table_get_or_insert(address_table_t *table, uintptr_t address)
+{
+    if (table->capacity == 0 &&
+        address_table_resize(table, ADDRESS_TABLE_MIN_SIZE) < 0)
+    {
+        return NULL;
+    }
+    address_entry_t *entry = address_table_find(table, address);
+    if (entry->trace != NULL) {
+        return entry->trace;
+    }
+
+    // Grow at 75% occupancy, keeping at least one slot empty for lookups.
+    if (table->used >= table->capacity - table->capacity / 4) {
+        if (address_table_resize(table, table->capacity * 2) < 0) {
+            return NULL;
+        }
+        entry = address_table_find(table, address);
+    }
+    trace_t *trace = raw_malloc(sizeof(*trace));
+    if (trace == NULL) {
+        return NULL;
+    }
+    trace->size = 0;
+    entry->address = address;
+    entry->trace = trace;
+    table->used++;
+    return trace;
+}
+
+static size_t
+address_table_remove(address_table_t *table, uintptr_t address)
+{
+    if (table->capacity == 0) {
+        return 0;
+    }
+    address_entry_t *entry = address_table_find(table, address);
+    if (entry->trace == NULL) {
+        return 0;
+    }
+    size_t size = entry->trace->size;
+    raw_free(entry->trace);
+
+    // Move entries whose probe sequence crosses the hole. This keeps lookups
+    // correct through the old cluster without tombstones after repeated reuse.
+    size_t mask = table->capacity - 1;
+    size_t hole = (size_t)(entry - table->entries);
+    for (size_t i = (hole + 1) & mask; table->entries[i].trace != NULL;
+         i = (i + 1) & mask)
+    {
+        size_t home = address_hash(table->entries[i].address) & mask;
+        if (((hole - home) & mask) < ((i - home) & mask)) {
+            table->entries[hole] = table->entries[i];
+            hole = i;
+        }
+    }
+    table->entries[hole].trace = NULL;
+    table->used--;
+
+    if (table->capacity > ADDRESS_TABLE_MIN_SIZE &&
+        table->used <= table->capacity / 8)
+    {
+        // Shrinking is optional. On failure the old table is still usable.
+        (void)address_table_resize(table, table->capacity / 2);
+    }
+    return size;
+}
+
+static void
+address_table_clear(address_table_t *table)
+{
+    for (size_t i = 0; i < table->capacity; i++) {
+        trace_t *trace = table->entries[i].trace;
+        if (trace != NULL) {
+            raw_free(trace);
+        }
+    }
+    free(table->entries);
+    *table = (address_table_t){0};
+}
+
+static size_t
+address_table_size(const address_table_t *table)
+{
+    return sizeof(*table) + table->capacity * sizeof(address_entry_t)
+        + table->used * sizeof(trace_t);
+}
+
+
 static void
 tracemalloc_destroy_domain(void *value)
 {
@@ -506,40 +668,67 @@ tracemalloc_create_domains_table(void)
 }
 
 
-static _Py_hashtable_t*
-tracemalloc_get_traces_table(unsigned int domain)
-{
-    if (domain == DEFAULT_DOMAIN) {
-        return tracemalloc_traces;
-    }
-    else {
-        return _Py_hashtable_get(tracemalloc_domains, TO_PTR(domain));
-    }
-}
-
-
 static void
 tracemalloc_remove_trace_unlocked(unsigned int domain, uintptr_t ptr)
 {
     assert(tracemalloc_config.tracing);
 
-    _Py_hashtable_t *traces = tracemalloc_get_traces_table(domain);
-    if (!traces) {
-        return;
+    size_t size;
+    if (domain == DEFAULT_DOMAIN) {
+        size = address_table_remove(tracemalloc_traces, ptr);
     }
-
-    trace_t *trace = _Py_hashtable_steal(traces, TO_PTR(ptr));
-    if (!trace) {
-        return;
+    else {
+        _Py_hashtable_t *traces = _Py_hashtable_get(tracemalloc_domains,
+                                                   TO_PTR(domain));
+        if (traces == NULL) {
+            return;
+        }
+        trace_t *trace = _Py_hashtable_steal(traces, TO_PTR(ptr));
+        if (trace == NULL) {
+            return;
+        }
+        size = trace->size;
+        raw_free(trace);
     }
-    assert(tracemalloc_traced_memory >= trace->size);
-    tracemalloc_traced_memory -= trace->size;
-    raw_free(trace);
+    assert(tracemalloc_traced_memory >= size);
+    tracemalloc_traced_memory -= size;
 }
 
 #define REMOVE_TRACE(ptr) \
     tracemalloc_remove_trace_unlocked(DEFAULT_DOMAIN, (uintptr_t)(ptr))
 
+
+static trace_t *
+tracemalloc_get_or_insert_domain_trace(unsigned int domain, uintptr_t ptr)
+{
+    _Py_hashtable_t *traces = _Py_hashtable_get(tracemalloc_domains,
+                                               TO_PTR(domain));
+    if (traces == NULL) {
+        traces = tracemalloc_create_traces_table();
+        if (traces == NULL) {
+            return NULL;
+        }
+
+        if (_Py_hashtable_set(tracemalloc_domains, TO_PTR(domain), traces) < 0) {
+            _Py_hashtable_destroy(traces);
+            return NULL;
+        }
+    }
+
+    trace_t *trace = _Py_hashtable_get(traces, TO_PTR(ptr));
+    if (trace == NULL) {
+        trace = raw_malloc(sizeof(trace_t));
+        if (trace == NULL) {
+            return NULL;
+        }
+        trace->size = 0;
+        if (_Py_hashtable_set(traces, TO_PTR(ptr), trace) < 0) {
+            raw_free(trace);
+            return NULL;
+        }
+    }
+    return trace;
+}
 
 static int
 tracemalloc_add_trace_unlocked(unsigned int domain, uintptr_t ptr,
@@ -552,42 +741,17 @@ tracemalloc_add_trace_unlocked(unsigned int domain, uintptr_t ptr,
         return -1;
     }
 
-    _Py_hashtable_t *traces = tracemalloc_get_traces_table(domain);
-    if (traces == NULL) {
-        traces = tracemalloc_create_traces_table();
-        if (traces == NULL) {
-            return -1;
-        }
-
-        if (_Py_hashtable_set(tracemalloc_domains, TO_PTR(domain), traces) < 0) {
-            _Py_hashtable_destroy(traces);
-            return -1;
-        }
+    trace_t *trace = domain == DEFAULT_DOMAIN
+        ? address_table_get_or_insert(tracemalloc_traces, ptr)
+        : tracemalloc_get_or_insert_domain_trace(domain, ptr);
+    if (trace == NULL) {
+        return -1;
     }
 
-    trace_t *trace = _Py_hashtable_get(traces, TO_PTR(ptr));
-    if (trace != NULL) {
-        /* the memory block is already tracked */
-        assert(tracemalloc_traced_memory >= trace->size);
-        tracemalloc_traced_memory -= trace->size;
-
-        trace->size = size;
-        trace->traceback = traceback;
-    }
-    else {
-        trace = raw_malloc(sizeof(trace_t));
-        if (trace == NULL) {
-            return -1;
-        }
-        trace->size = size;
-        trace->traceback = traceback;
-
-        int res = _Py_hashtable_set(traces, TO_PTR(ptr), trace);
-        if (res != 0) {
-            raw_free(trace);
-            return res;
-        }
-    }
+    assert(tracemalloc_traced_memory >= trace->size);
+    tracemalloc_traced_memory -= trace->size;
+    trace->size = size;
+    trace->traceback = traceback;
 
     assert(tracemalloc_traced_memory <= SIZE_MAX - size);
     tracemalloc_traced_memory += size;
@@ -770,7 +934,7 @@ tracemalloc_clear_traces_unlocked(void)
 {
     set_reentrant(1);
 
-    _Py_hashtable_clear(tracemalloc_traces);
+    address_table_clear(tracemalloc_traces);
     _Py_hashtable_clear(tracemalloc_domains);
     _Py_hashtable_clear(tracemalloc_tracebacks);
     _Py_hashtable_clear(tracemalloc_filenames);
@@ -801,7 +965,7 @@ _PyTraceMalloc_Init(void)
                                            hashtable_compare_traceback,
                                            raw_free, NULL);
 
-    tracemalloc_traces = tracemalloc_create_traces_table();
+    tracemalloc_traces = calloc(1, sizeof(*tracemalloc_traces));
     tracemalloc_domains = tracemalloc_create_domains_table();
 
     if (tracemalloc_filenames == NULL || tracemalloc_tracebacks == NULL
@@ -838,7 +1002,8 @@ tracemalloc_deinit(void)
 
     /* destroy hash tables */
     _Py_hashtable_destroy(tracemalloc_domains);
-    _Py_hashtable_destroy(tracemalloc_traces);
+    address_table_clear(tracemalloc_traces);
+    free(tracemalloc_traces);
     _Py_hashtable_destroy(tracemalloc_tracebacks);
     _Py_hashtable_destroy(tracemalloc_filenames);
 
@@ -1143,6 +1308,27 @@ tracemalloc_copy_traces(_Py_hashtable_t *traces)
 }
 
 
+static _Py_hashtable_t *
+tracemalloc_copy_default_traces(const address_table_t *table)
+{
+    _Py_hashtable_t *copy = tracemalloc_create_traces_table();
+    if (copy == NULL) {
+        return NULL;
+    }
+    for (size_t i = 0; i < table->capacity; i++) {
+        const address_entry_t *entry = &table->entries[i];
+        if (entry->trace != NULL &&
+            tracemalloc_copy_trace(NULL, TO_PTR(entry->address),
+                                   entry->trace, copy) < 0)
+        {
+            _Py_hashtable_destroy(copy);
+            return NULL;
+        }
+    }
+    return copy;
+}
+
+
 static int
 tracemalloc_copy_domain(_Py_hashtable_t *domains,
                         const void *key, const void *value,
@@ -1238,12 +1424,18 @@ tracemalloc_get_traceback_unlocked(unsigned int domain, uintptr_t ptr)
         return NULL;
     }
 
-    _Py_hashtable_t *traces = tracemalloc_get_traces_table(domain);
-    if (!traces) {
-        return NULL;
+    trace_t *trace;
+    if (domain == DEFAULT_DOMAIN) {
+        trace = address_table_get(tracemalloc_traces, ptr);
     }
-
-    trace_t *trace = _Py_hashtable_get(traces, TO_PTR(ptr));
+    else {
+        _Py_hashtable_t *traces = _Py_hashtable_get(tracemalloc_domains,
+                                                   TO_PTR(domain));
+        if (traces == NULL) {
+            return NULL;
+        }
+        trace = _Py_hashtable_get(traces, TO_PTR(ptr));
+    }
     if (!trace) {
         return NULL;
     }
@@ -1420,7 +1612,7 @@ _PyTraceMalloc_TraceRef(PyObject *op, PyRefTracerEvent event,
     const size_t presize = _PyType_PreHeaderSize(type);
     uintptr_t ptr = (uintptr_t)((char *)op - presize);
 
-    trace_t *trace = _Py_hashtable_get(tracemalloc_traces, TO_PTR(ptr));
+    trace_t *trace = address_table_get(tracemalloc_traces, ptr);
     if (trace != NULL) {
         /* update the traceback of the memory block */
         traceback_t *traceback = traceback_new();
@@ -1517,7 +1709,7 @@ _PyTraceMalloc_GetTraces(void)
     // Copy all traces so tracemalloc_get_traces_fill() doesn't have to disable
     // temporarily tracemalloc which would impact other threads and so would
     // miss allocations while get_traces() is called.
-    get_traces.traces = tracemalloc_copy_traces(tracemalloc_traces);
+    get_traces.traces = tracemalloc_copy_default_traces(tracemalloc_traces);
     if (get_traces.traces == NULL) {
         goto no_memory;
     }
@@ -1592,7 +1784,7 @@ _PyTraceMalloc_GetMemory(void)
         size = _Py_hashtable_size(tracemalloc_tracebacks);
         size += _Py_hashtable_size(tracemalloc_filenames);
 
-        size += _Py_hashtable_size(tracemalloc_traces);
+        size += address_table_size(tracemalloc_traces);
         _Py_hashtable_foreach(tracemalloc_domains,
                               tracemalloc_get_tracemalloc_memory_cb, &size);
     }
