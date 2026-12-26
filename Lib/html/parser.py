@@ -11,11 +11,17 @@
 import re
 import _markupbase
 
-from html import unescape
-from html.entities import html5 as html5_entities
+from html import _contains_entity, unescape
 
 
 __all__ = ['HTMLParser']
+
+
+def __getattr__(name):
+    if name == 'html5_entities':
+        from html.entities import html5
+        return html5
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 # Regular expressions used for parsing
 
@@ -97,7 +103,7 @@ def _replace_attr_charref(match):
         return unescape(ref)
     # Named character / entity references must only be unescaped
     # if they are an exact match, and they are not followed by an equals sign
-    if not ref.endswith('=') and ref[1:] in html5_entities:
+    if not ref.endswith('=') and _contains_entity(ref[1:]):
         return unescape(ref)
     # Otherwise do not unescape
     return ref

@@ -3,7 +3,47 @@ General functions for HTML manipulation.
 """
 
 import re as _re
-from html.entities import html5 as _html5
+import sys as _sys
+
+_entity_table = getattr(_sys.modules.get(__name__ + '.entities'), 'html5', None)
+_named_accelerator = None
+
+
+def __getattr__(name):
+    if name == 'entities':
+        from importlib import import_module
+        return import_module('.entities', __name__)
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
+def __dir__():
+    return sorted(set(globals()) | {'entities'})
+
+
+def _use_public_table(table):
+    global _entity_table
+    if _entity_table is None:
+        _entity_table = table
+
+
+def _init_entity_lookup():
+    global _named_accelerator
+    try:
+        import _htmlentities
+    except ImportError:
+        from .entities import html5
+        _use_public_table(html5)
+    else:
+        _named_accelerator = _htmlentities
+
+
+def _contains_entity(name):
+    if _entity_table is None:
+        if _named_accelerator is None:
+            _init_entity_lookup()
+        if _entity_table is None:
+            return _named_accelerator._has_named(name)
+    return name in _entity_table
 
 
 __all__ = ['escape', 'unescape']
@@ -103,16 +143,23 @@ def _replace_charref(s):
         if num in _invalid_codepoints:
             return ''
         return chr(num)
-    else:
-        # named charref
-        if s in _html5:
-            return _html5[s]
-        # find the longest matching name (as defined by the standard)
-        for x in range(len(s)-1, 1, -1):
-            if s[:x] in _html5:
-                return _html5[s[:x]] + s[x:]
-        else:
-            return '&' + s
+    # named charref
+    table = _entity_table
+    if table is None:
+        if _named_accelerator is None:
+            _init_entity_lookup()
+        table = _entity_table
+        if table is None:
+            return _named_accelerator._replace_named(s)
+
+    if s in table:
+        return table[s]
+    # Find the longest matching prefix.
+    for size in range(len(s)-1, 1, -1):
+        prefix = s[:size]
+        if prefix in table:
+            return table[prefix] + s[size:]
+    return '&' + s
 
 
 _charref = _re.compile(r'&(#[0-9]+;?'

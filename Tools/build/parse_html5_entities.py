@@ -14,8 +14,9 @@ Written by Ezio Melotti and Iuliia Proskurnia.
 
 import json
 import os
+import subprocess
 import sys
-from html.entities import html5
+from html._html5_data import _create_html5
 from urllib.request import urlopen
 
 SCRIPT_NAME = 'Tools/build/parse_html5_entities.py'
@@ -57,7 +58,7 @@ def compare_dicts(old, new):
         for item in sorted(changed):
             print('  {!r}: {!r} -> {!r}'.format(*item))
 
-def write_items(entities, file=sys.stdout):
+def write_items(entities, file=sys.stdout, *, factory=False):
     """Write the items of the dictionary in the specified file."""
     # The keys in the generated dictionary should be sorted
     # in a case-insensitive way, however, when two keys are equal,
@@ -75,41 +76,38 @@ def write_items(entities, file=sys.stdout):
           f'# {PAGE_URL}.\n'
           f'# Map HTML5 named character references to the '
           f'equivalent Unicode character(s).', file=file)
-    print('html5 = {', file=file)
+    if factory:
+        print('def _create_html5():\n    return {', file=file)
+    else:
+        print('html5 = {', file=file)
+    indent = '    ' if factory else ''
     for name in keys:
-        print(f'    {name!r}: {entities[name]!a},', file=file)
-    print('}', file=file)
+        print(f'{indent}    {name!r}: {entities[name]!a},', file=file)
+    print(f'{indent}}}', file=file)
 
 
 if __name__ == '__main__':
     # without args print a diff between html.entities.html5 and new_html5
     # with --create print the new html5 dict
-    # with --patch patch the Lib/html/entities.py file
+    # with --patch update the Python source and generated C tables
     new_html5 = create_dict(get_json(ENTITIES_URL))
     if '--create' in sys.argv:
         write_items(new_html5)
     elif '--patch' in sys.argv:
-        fname = 'Lib/html/entities.py'
+        fname = 'Lib/html/_html5_data.py'
         temp_fname = fname + '.temp'
-        with open(fname) as f1, open(temp_fname, 'w') as f2:
-            skip = False
-            for line in f1:
-                if line.startswith(HTML5_SECTION_START):
-                    write_items(new_html5, file=f2)
-                    skip = True
-                    continue
-                if skip:
-                    # skip the old items until the }
-                    if line.startswith('}'):
-                        skip = False
-                    continue
-                f2.write(line)
-        os.remove(fname)
-        os.rename(temp_fname, fname)
+        with open(temp_fname, 'w', encoding='utf-8') as file:
+            print('"""Authoritative HTML5 entity definitions for html.entities."""\n',
+                  file=file)
+            write_items(new_html5, file=file, factory=True)
+        os.replace(temp_fname, fname)
+        subprocess.run([sys.executable, 'Tools/build/generate_html_entities.py'],
+                       check=True)
     else:
+        html5 = _create_html5()
         if html5 == new_html5:
             print('The current dictionary is updated.')
         else:
             compare_dicts(html5, new_html5)
-            print(f'Run "./python {__file__} --patch" to update Lib/html/entities.html '
+            print(f'Run "./python {__file__} --patch" to update Lib/html/_html5_data.py '
                   f'or "./python {__file__} --create" to see the generated dictionary.')

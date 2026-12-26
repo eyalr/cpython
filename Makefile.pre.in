@@ -2090,6 +2090,10 @@ regen-keyword:
 		$(srcdir)/Lib/keyword.py.new
 	$(UPDATE_FILE) $(srcdir)/Lib/keyword.py $(srcdir)/Lib/keyword.py.new
 
+.PHONY: regen-html-entities
+regen-html-entities:
+	$(PYTHON_FOR_REGEN) $(srcdir)/Tools/build/generate_html_entities.py
+
 .PHONY: regen-stdlib-module-names
 regen-stdlib-module-names: all Programs/_testembed
 	# Regenerate Python/stdlib_module_names.h
