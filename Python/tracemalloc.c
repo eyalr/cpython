@@ -617,8 +617,10 @@ address_table_remove(address_table_t *table, uintptr_t address)
     table->entries[hole].trace.traceback = NULL;
     table->used--;
 
+    // Halve at 25% occupancy to release unused inline record storage after
+    // bursts. The resulting load is at most 50%, below the growth threshold.
     if (table->capacity > ADDRESS_TABLE_MIN_SIZE &&
-        table->used <= table->capacity / 8)
+        table->used <= table->capacity / 4)
     {
         // Shrinking is optional. On failure the old table is still usable.
         (void)address_table_resize(table, table->capacity / 2);
