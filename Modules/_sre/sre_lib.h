@@ -244,6 +244,39 @@ SRE(charset_loc_ignore)(SRE_STATE* state, const SRE_CODE* set, SRE_CODE ch)
 
 LOCAL(Py_ssize_t) SRE(match)(SRE_STATE* state, const SRE_CODE* pattern, int toplevel);
 
+#if SIZEOF_SRE_CHAR == 1
+/* Transition on four membership bits. The low bit describes the first
+ * character. A failed lane ends the repeat before that character. */
+static inline unsigned int
+SRE(in_bitmap)(const SRE_CODE *bitmap, unsigned int ch)
+{
+    return (bitmap[ch / SRE_CODE_BITS] >> (ch % SRE_CODE_BITS)) & 1;
+}
+
+static const SRE_CHAR *
+SRE(count_blocks)(const SRE_CHAR *ptr, const SRE_CHAR *end,
+                  const SRE_CODE *bitmap)
+{
+    static const unsigned char advance[16] = {
+        0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0, 4
+    };
+    while (end - ptr >= 4) {
+        unsigned int bits = SRE(in_bitmap)(bitmap, ptr[0])
+                         | (SRE(in_bitmap)(bitmap, ptr[1]) << 1)
+                         | (SRE(in_bitmap)(bitmap, ptr[2]) << 2)
+                         | (SRE(in_bitmap)(bitmap, ptr[3]) << 3);
+        if (bits != 15) {
+            return ptr + advance[bits];
+        }
+        ptr += 4;
+    }
+    while (ptr < end && SRE(in_bitmap)(bitmap, *ptr)) {
+        ptr++;
+    }
+    return ptr;
+}
+#endif
+
 LOCAL(Py_ssize_t)
 SRE(count)(SRE_STATE* state, const SRE_CODE* pattern, Py_ssize_t maxcount)
 {
@@ -264,6 +297,15 @@ SRE(count)(SRE_STATE* state, const SRE_CODE* pattern, Py_ssize_t maxcount)
     case SRE_OP_IN:
         /* repeated set */
         TRACE(("|%p|%p|COUNT IN\n", pattern, ptr));
+#if SIZEOF_SRE_CHAR == 1
+        /* An exact positive 256-bit bitmap, without trailing alternatives.
+         * Leave short regions and other sets on the usual charset path. */
+        if (end - ptr >= 16 && pattern[1] == 11 &&
+            pattern[2] == SRE_OP_CHARSET && pattern[11] == SRE_OP_FAILURE) {
+            ptr = SRE(count_blocks)(ptr, end, pattern + 3);
+            break;
+        }
+#endif
         while (ptr < end && SRE(charset)(state, pattern + 2, *ptr))
             ptr++;
         break;
