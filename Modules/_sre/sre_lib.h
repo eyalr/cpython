@@ -1745,13 +1745,52 @@ exit:
     return ret; /* should never get here */
 }
 
+#if SIZEOF_SRE_CHAR == 1 && SIZEOF_VOID_P >= 8
+/* The first occurrence is a lower bound on the one used by any match.
+   Preserve the original subject and all capture positions. */
+static SRE_CHAR *
+SRE(literal_start)(const PatternObject *compiled, const SRE_STATE *state,
+                   SRE_CHAR *start, const SRE_CHAR *end)
+{
+    if (!compiled->required_length || end - start < 256 || state->debug) {
+        return start;
+    }
+#ifdef Py_DEBUG
+    if (state->fail_after_count >= 0) {
+        return start;
+    }
+#endif
+    const SRE_CHAR *limit = state->end;
+    const SRE_CODE *needle = compiled->code + compiled->required_offset + 1;
+    const Py_ssize_t len = compiled->required_length;
+    SRE_CHAR *p = start;
+    while (limit - p >= len) {
+        p = memchr(p, needle[0], limit - p - len + 1);
+        if (p == NULL) {
+            break;
+        }
+        Py_ssize_t i = 1;
+        while (i < len && p[i] == needle[2 * i]) {
+            i++;
+        }
+        if (i == len) {
+            unsigned int width = compiled->required_width;
+            return width != UINT16_MAX && p - start > width ? p - width : start;
+        }
+        p++;
+    }
+    return NULL;
+}
+#endif
+
 /* need to reset capturing groups between two SRE(match) callings in loops */
 #define RESET_CAPTURE_GROUP() \
     do { state->lastmark = state->lastindex = -1; } while (0)
 
 LOCAL(Py_ssize_t)
-SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
+SRE(search)(SRE_STATE* state, PatternObject *compiled)
 {
+    SRE_CODE *pattern = compiled->code;
     SRE_CHAR* ptr = (SRE_CHAR *)state->start;
     SRE_CHAR* end = (SRE_CHAR *)state->end;
     Py_ssize_t status = 0;
@@ -1885,6 +1924,12 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
 
     if (charset) {
         /* pattern starts with a character from a known set */
+#if SIZEOF_SRE_CHAR == 1 && SIZEOF_VOID_P >= 8
+        ptr = SRE(literal_start)(compiled, state, ptr, end);
+        if (ptr == NULL || ptr > end) {
+            return 0;
+        }
+#endif
         end = (SRE_CHAR *)state->end;
         state->must_advance = 0;
         for (;;) {
@@ -1915,6 +1960,16 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
             state->start = state->ptr = ptr = end;
             return 0;
         }
+#if SIZEOF_SRE_CHAR == 1 && SIZEOF_VOID_P >= 8
+        /* Preserve the fast case where the first attempt succeeds. */
+        if (status == 0 && ptr < end) {
+            SRE_CHAR *next = SRE(literal_start)(compiled, state, ptr + 1, end);
+            if (next == NULL || next > end) {
+                return 0;
+            }
+            ptr = next - 1;
+        }
+#endif
         while (status == 0 && ptr < end) {
             ptr++;
             RESET_CAPTURE_GROUP();
