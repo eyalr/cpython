@@ -244,6 +244,39 @@ SRE(charset_loc_ignore)(SRE_STATE* state, const SRE_CODE* set, SRE_CODE ch)
 
 LOCAL(Py_ssize_t) SRE(match)(SRE_STATE* state, const SRE_CODE* pattern, int toplevel);
 
+#if SIZEOF_SRE_CHAR == 1
+/* Transition on four membership bits. The low bit describes the first
+ * character. A failed lane ends the repeat before that character. */
+static inline unsigned int
+SRE(in_bitmap)(const SRE_CODE *bitmap, unsigned int ch)
+{
+    return (bitmap[ch / SRE_CODE_BITS] >> (ch % SRE_CODE_BITS)) & 1;
+}
+
+static const SRE_CHAR *
+SRE(count_blocks)(const SRE_CHAR *ptr, const SRE_CHAR *end,
+                  const SRE_CODE *bitmap)
+{
+    static const unsigned char advance[16] = {
+        0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0, 4
+    };
+    while (end - ptr >= 4) {
+        unsigned int bits = SRE(in_bitmap)(bitmap, ptr[0])
+                         | (SRE(in_bitmap)(bitmap, ptr[1]) << 1)
+                         | (SRE(in_bitmap)(bitmap, ptr[2]) << 2)
+                         | (SRE(in_bitmap)(bitmap, ptr[3]) << 3);
+        if (bits != 15) {
+            return ptr + advance[bits];
+        }
+        ptr += 4;
+    }
+    while (ptr < end && SRE(in_bitmap)(bitmap, *ptr)) {
+        ptr++;
+    }
+    return ptr;
+}
+#endif
+
 LOCAL(Py_ssize_t)
 SRE(count)(SRE_STATE* state, const SRE_CODE* pattern, Py_ssize_t maxcount)
 {
@@ -264,6 +297,15 @@ SRE(count)(SRE_STATE* state, const SRE_CODE* pattern, Py_ssize_t maxcount)
     case SRE_OP_IN:
         /* repeated set */
         TRACE(("|%p|%p|COUNT IN\n", pattern, ptr));
+#if SIZEOF_SRE_CHAR == 1
+        /* An exact positive 256-bit bitmap, without trailing alternatives.
+         * Leave short regions and other sets on the usual charset path. */
+        if (end - ptr >= 16 && pattern[1] == 11 &&
+            pattern[2] == SRE_OP_CHARSET && pattern[11] == SRE_OP_FAILURE) {
+            ptr = SRE(count_blocks)(ptr, end, pattern + 3);
+            break;
+        }
+#endif
         while (ptr < end && SRE(charset)(state, pattern + 2, *ptr))
             ptr++;
         break;
@@ -1745,6 +1787,87 @@ exit:
     return ret; /* should never get here */
 }
 
+#if SIZEOF_SRE_CHAR == 1
+/* Inspect a straight-line prefix of validated SRE code.  Every successful
+ * path through it must consume the literal.  Unknown opcodes end the proof.
+ * No offsets, capture registers or bytecode layouts are changed. */
+static SRE_CHAR *
+SRE(required_literal)(const SRE_CODE *code, SRE_CHAR *start,
+                      const SRE_CHAR *limit)
+{
+    Py_ssize_t width = 0;
+    int bounded = 1;
+    for (int step = 0; step < 12; step++) {
+        switch (*code) {
+        case SRE_OP_MARK:
+            code += 2;
+            continue;
+        case SRE_OP_AT:
+            if (code[1] != SRE_AT_BEGINNING_LINE) {
+                return start;
+            }
+            code += 2;
+            continue;
+        case SRE_OP_IN:
+            code += 1 + code[1];
+            width++;
+            continue;
+        case SRE_OP_ANY:
+        case SRE_OP_ANY_ALL:
+            code++;
+            width++;
+            continue;
+        case SRE_OP_REPEAT_ONE:
+        case SRE_OP_MIN_REPEAT_ONE:
+        case SRE_OP_POSSESSIVE_REPEAT_ONE:
+            /* REPEAT_ONE counts single characters.  A large or unlimited
+             * maximum still permits rejection, but no shift of the start. */
+            if (code[3] > 4096 ||
+                (code[4] != SRE_OP_IN && code[4] != SRE_OP_ANY &&
+                 code[4] != SRE_OP_ANY_ALL && code[4] != SRE_OP_LITERAL)) {
+                bounded = 0;
+            }
+            else {
+                width += code[3];
+            }
+            code += 1 + code[1];
+            continue;
+        case SRE_OP_LITERAL: {
+            SRE_CHAR needle[16];
+            Py_ssize_t n = 0;
+            while (n < 16 && code[0] == SRE_OP_LITERAL) {
+                if (code[1] > 255) {
+                    return NULL;
+                }
+                needle[n++] = (SRE_CHAR)code[1];
+                code += 2;
+            }
+            if (n < 3) {
+                return start;
+            }
+            SRE_CHAR *p = start;
+            while (limit - p >= n) {
+                p = memchr(p, needle[0], limit - p - n + 1);
+                if (!p) {
+                    break;
+                }
+                if (memcmp(p + 1, needle + 1, n - 1) == 0) {
+                    /* Even the leftmost possible match must reach this
+                     * occurrence or a later one. Never shift past it. */
+                    return bounded && p - start > width ? p - width : start;
+                }
+                p++;
+            }
+            return NULL;
+        }
+        default:
+            return start;
+        }
+    }
+    return start;
+}
+#endif
+
 /* need to reset capturing groups between two SRE(match) callings in loops */
 #define RESET_CAPTURE_GROUP() \
     do { state->lastmark = state->lastindex = -1; } while (0)
@@ -1799,6 +1922,16 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
 
         pattern += 1 + pattern[1];
     }
+
+#if SIZEOF_SRE_CHAR == 1
+    /* Check long searches once. Keep the public pos/endpos untouched. */
+    if (prefix_len == 0 && end - ptr >= 256 && !state->debug) {
+        ptr = SRE(required_literal)(pattern, ptr, state->end);
+        if (ptr == NULL || ptr > end) {
+            return 0;
+        }
+    }
+#endif
 
     TRACE(("prefix = %p %zd %zd\n",
            prefix, prefix_len, prefix_skip));
