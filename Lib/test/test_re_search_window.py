@@ -137,6 +137,18 @@ class SearchWindowTests(unittest.TestCase):
         data = b'a' * 1024 + b'aba' + b'a' * 500
         self.assertEqual(re.search(rb'[ab]aaba', data).span(), (1022, 1027))
 
+    def test_leading_repeat_start(self):
+        for data in ('abc', '中', '🐍'):
+            p = re.compile('[' + data + ']{2,4}(x)?')
+            s = '!' * 1024 + data[0] * 4 + 'x'
+            self.assertEqual(p.search(s).span(), (1024, 1029))
+            self.assertEqual(p.search(s, 1026).groups(), ('x',))
+            self.assertIsNone(p.search(s, 0, 1025))
+        self.assertEqual(re.search(r'[ab]*c', 'xc').span(), (1, 2))
+        self.assertEqual(re.search(rb'[ab]+', b'!ab').span(), (1, 3))
+        self.assertEqual(re.search(r'[^x]+', 'xxxabc').span(), (3, 6))
+        self.assertEqual(re.search(r'[ab]+?c', 'xxabc').span(), (2, 5))
+
 
 if __name__ == "__main__":
     unittest.main()

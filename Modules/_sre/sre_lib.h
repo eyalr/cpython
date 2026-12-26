@@ -1887,6 +1887,13 @@ SRE(search)(SRE_STATE* state, PatternObject *compiled)
         pattern += 1 + pattern[1];
     }
 
+    /* A nonempty repeat of a set must begin with a member of that set.
+       Reuse the existing start scan without copying the set into INFO. */
+    if (pattern[0] == SRE_OP_REPEAT_ONE && pattern[2] != 0 &&
+        pattern[4] == SRE_OP_IN && !state->debug) {
+        charset = pattern + 6;
+    }
+
     TRACE(("prefix = %p %zd %zd\n",
            prefix, prefix_len, prefix_skip));
     TRACE(("charset = %p\n", charset));
