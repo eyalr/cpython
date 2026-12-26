@@ -488,142 +488,230 @@ tracemalloc_create_traces_table(void)
 }
 
 
-/* Default-domain trace table. A NULL traceback marks an empty slot so every
-   uintptr_t, including zero, is a valid key. All access is under tables_lock
-   except initialization and finalization. */
-typedef struct {
+/* The default domain packs trace records in blocks. Rehashing only allocates
+   a new array of bucket pointers. All access is under tables_lock except
+   initialization and finalization. */
+typedef struct address_entry {
     uintptr_t address;
     trace_t trace;
+    struct address_entry *next;
+    struct address_entry **previous_link;
 } address_entry_t;
 
-typedef struct tracemalloc_address_table {
-    address_entry_t *entries;
+typedef struct address_block {
+    struct address_block *previous;
     size_t capacity;
     size_t used;
+    address_entry_t entries[];
+} address_block_t;
+
+typedef struct tracemalloc_address_table {
+    address_block_t *last;
+    address_block_t *spare;
+    address_entry_t **buckets;
+    size_t bucket_count;
+    size_t used;
+    size_t entry_bytes;
 } address_table_t;
 
-enum { ADDRESS_TABLE_MIN_SIZE = 16 };
+enum {
+    ADDRESS_BUCKET_MIN_SIZE = 16,
+    ADDRESS_ENTRY_START_SIZE = 4,
+    ADDRESS_ENTRY_MAX_SIZE = 128,
+};
 
 static size_t
 address_hash(uintptr_t address)
 {
-    // Mix in high bits so aligned and regularly spaced addresses spread out.
+    // Aligned addresses still need nonzero low bits for bucket selection.
     uintptr_t hash = address ^ (address >> 4);
-    hash ^= hash >> 16;
-    hash *= 0x9e3779b9U;
-    return (size_t)(hash ^ (hash >> 16));
+    hash ^= hash >> 10;
+    return (size_t)(hash ^ (hash >> 21));
 }
 
-static address_entry_t *
-address_table_find(const address_table_t *table, uintptr_t address)
+static address_entry_t **
+address_bucket_at(const address_table_t *table, uintptr_t address)
 {
-    assert(table->capacity != 0);
-    size_t mask = table->capacity - 1;
-    size_t index = address_hash(address) & mask;
-    address_entry_t *entry = &table->entries[index];
-    while (entry->trace.traceback != NULL && entry->address != address) {
-        index = (index + 1) & mask;
-        entry = &table->entries[index];
+    size_t index = address_hash(address) & (table->bucket_count - 1);
+    return &table->buckets[index];
+}
+
+static void
+address_entry_link(address_entry_t **link, address_entry_t *entry)
+{
+    entry->next = *link;
+    entry->previous_link = link;
+    if (entry->next != NULL) {
+        entry->next->previous_link = &entry->next;
     }
-    return entry;
+    *link = entry;
+}
+
+static void
+address_entry_unlink(address_entry_t *entry)
+{
+    *entry->previous_link = entry->next;
+    if (entry->next != NULL) {
+        entry->next->previous_link = entry->previous_link;
+    }
 }
 
 static int
-address_table_resize(address_table_t *table, size_t capacity)
+address_table_resize(address_table_t *table, size_t bucket_count)
 {
-    if (capacity > SIZE_MAX / sizeof(address_entry_t)) {
+    if (bucket_count > SIZE_MAX / sizeof(*table->buckets)) {
         return -1;
     }
-    address_entry_t *entries = calloc(capacity, sizeof(*entries));
-    if (entries == NULL) {
+    address_entry_t **buckets = calloc(bucket_count, sizeof(*buckets));
+    if (buckets == NULL) {
         return -1;
     }
-
-    address_table_t new_table = {entries, capacity, table->used};
-    for (size_t i = 0; i < table->capacity; i++) {
-        const address_entry_t *old = &table->entries[i];
-        if (old->trace.traceback != NULL) {
-            *address_table_find(&new_table, old->address) = *old;
+    size_t mask = bucket_count - 1;
+    for (address_block_t *block = table->last; block != NULL;
+         block = block->previous)
+    {
+        for (size_t i = 0; i < block->used; i++) {
+            address_entry_t *entry = &block->entries[i];
+            size_t index = address_hash(entry->address) & mask;
+            address_entry_link(&buckets[index], entry);
         }
     }
-    free(table->entries);
-    *table = new_table;
+    free(table->buckets);
+    table->buckets = buckets;
+    table->bucket_count = bucket_count;
     return 0;
+}
+
+static size_t
+address_block_size(size_t capacity)
+{
+    return sizeof(address_block_t) + capacity * sizeof(address_entry_t);
+}
+
+static address_entry_t *
+address_table_append(address_table_t *table)
+{
+    address_block_t *block = table->last;
+    if (block == NULL || block->used == block->capacity) {
+        size_t capacity = ADDRESS_ENTRY_START_SIZE;
+        if (block != NULL) {
+            capacity = Py_MIN(2 * block->capacity,
+                              (size_t)ADDRESS_ENTRY_MAX_SIZE);
+        }
+        if (table->spare != NULL && table->spare->capacity == capacity) {
+            block = table->spare;
+            table->spare = NULL;
+        }
+        else {
+            size_t bytes = address_block_size(capacity);
+            block = malloc(bytes);
+            if (block == NULL) {
+                return NULL;
+            }
+            table->entry_bytes += bytes;
+            block->capacity = capacity;
+        }
+        block->previous = table->last;
+        block->used = 0;
+        table->last = block;
+    }
+    table->used++;
+    return &block->entries[block->used++];
+}
+
+static address_entry_t *
+address_find_entry(address_entry_t *entry, uintptr_t address)
+{
+    while (entry != NULL && entry->address != address) {
+        entry = entry->next;
+    }
+    return entry;
 }
 
 static trace_t *
 address_table_get(const address_table_t *table, uintptr_t address)
 {
-    if (table->capacity == 0) {
+    if (table->bucket_count == 0) {
         return NULL;
     }
-    address_entry_t *entry = address_table_find(table, address);
-    return entry->trace.traceback != NULL ? &entry->trace : NULL;
+    address_entry_t *entry = *address_bucket_at(table, address);
+    entry = address_find_entry(entry, address);
+    return entry != NULL ? &entry->trace : NULL;
 }
 
 static trace_t *
 address_table_get_or_insert(address_table_t *table, uintptr_t address)
 {
-    if (table->capacity == 0 &&
-        address_table_resize(table, ADDRESS_TABLE_MIN_SIZE) < 0)
+    if (table->bucket_count == 0 &&
+        address_table_resize(table, ADDRESS_BUCKET_MIN_SIZE) < 0)
     {
         return NULL;
     }
-    address_entry_t *entry = address_table_find(table, address);
-    if (entry->trace.traceback != NULL) {
+    address_entry_t **bucket = address_bucket_at(table, address);
+    address_entry_t *entry = address_find_entry(*bucket, address);
+    if (entry != NULL) {
         return &entry->trace;
     }
 
-    // Grow at 75% occupancy, keeping at least one slot empty for lookups.
-    if (table->used >= table->capacity - table->capacity / 4) {
-        if (address_table_resize(table, table->capacity * 2) < 0) {
+    // Grow at a load of 1.5 entries per bucket. The records stay in place
+    // while their bucket links are rebuilt.
+    if (table->used >= table->bucket_count + table->bucket_count / 2) {
+        if (address_table_resize(table, table->bucket_count * 2) < 0) {
             return NULL;
         }
-        entry = address_table_find(table, address);
+        bucket = address_bucket_at(table, address);
+    }
+    entry = address_table_append(table);
+    if (entry == NULL) {
+        return NULL;
     }
     entry->address = address;
     entry->trace.size = 0;
-    table->used++;
-    // The caller sets the traceback before releasing tables_lock.
+    address_entry_link(bucket, entry);
     return &entry->trace;
 }
 
 static size_t
 address_table_remove(address_table_t *table, uintptr_t address)
 {
-    if (table->capacity == 0) {
+    if (table->bucket_count == 0) {
         return 0;
     }
-    address_entry_t *entry = address_table_find(table, address);
-    if (entry->trace.traceback == NULL) {
+    address_entry_t *entry = *address_bucket_at(table, address);
+    entry = address_find_entry(entry, address);
+    if (entry == NULL) {
         return 0;
     }
     size_t size = entry->trace.size;
+    address_entry_unlink(entry);
 
-    // Move entries whose probe sequence crosses the hole. This keeps lookups
-    // correct through the old cluster without tombstones after repeated reuse.
-    size_t mask = table->capacity - 1;
-    size_t hole = (size_t)(entry - table->entries);
-    for (size_t i = (hole + 1) & mask;
-         table->entries[i].trace.traceback != NULL;
-         i = (i + 1) & mask)
-    {
-        size_t home = address_hash(table->entries[i].address) & mask;
-        if (((hole - home) & mask) < ((i - home) & mask)) {
-            table->entries[hole] = table->entries[i];
-            hole = i;
+    // Fill the hole from the last record and repair its chain links. Keeping
+    // records packed releases full blocks regardless of deletion order.
+    address_block_t *block = table->last;
+    address_entry_t *last = &block->entries[--block->used];
+    if (entry != last) {
+        *entry = *last;
+        *entry->previous_link = entry;
+        if (entry->next != NULL) {
+            entry->next->previous_link = &entry->next;
         }
     }
-    table->entries[hole].trace.traceback = NULL;
     table->used--;
+    if (block->used == 0) {
+        table->last = block->previous;
+        if (table->spare != NULL) {
+            table->entry_bytes -= address_block_size(table->spare->capacity);
+            free(table->spare);
+        }
+        table->spare = block;
+    }
 
-    // Halve at 25% occupancy to release unused inline record storage after
-    // bursts. The resulting load is at most 50%, below the growth threshold.
-    if (table->capacity > ADDRESS_TABLE_MIN_SIZE &&
-        table->used <= table->capacity / 4)
+    // The record blocks shrink independently. Keep bucket resizing infrequent
+    // when the workload alternates between allocating and freeing records.
+    if (table->bucket_count > ADDRESS_BUCKET_MIN_SIZE &&
+        table->used <= table->bucket_count / 8)
     {
-        // Shrinking is optional. On failure the old table is still usable.
-        (void)address_table_resize(table, table->capacity / 2);
+        (void)address_table_resize(table, table->bucket_count / 2);
     }
     return size;
 }
@@ -631,14 +719,22 @@ address_table_remove(address_table_t *table, uintptr_t address)
 static void
 address_table_clear(address_table_t *table)
 {
-    free(table->entries);
+    address_block_t *block = table->last;
+    while (block != NULL) {
+        address_block_t *previous = block->previous;
+        free(block);
+        block = previous;
+    }
+    free(table->spare);
+    free(table->buckets);
     *table = (address_table_t){0};
 }
 
 static size_t
 address_table_size(const address_table_t *table)
 {
-    return sizeof(*table) + table->capacity * sizeof(address_entry_t);
+    return sizeof(*table) + table->entry_bytes +
+           table->bucket_count * sizeof(*table->buckets);
 }
 
 
@@ -1315,10 +1411,11 @@ tracemalloc_copy_default_traces(const address_table_t *table,
         return -1;
     }
     size_t used = 0;
-    for (size_t i = 0; i < table->capacity; i++) {
-        const address_entry_t *entry = &table->entries[i];
-        if (entry->trace.traceback != NULL) {
-            copy[used++] = entry->trace;
+    for (const address_block_t *block = table->last; block != NULL;
+         block = block->previous)
+    {
+        for (size_t i = 0; i < block->used; i++) {
+            copy[used++] = block->entries[i].trace;
         }
     }
     assert(used == table->used);
