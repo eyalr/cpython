@@ -32,6 +32,11 @@ typedef struct {
     /* compatibility */
     PyObject* pattern; /* pattern source (or None) */
     int flags; /* flags used when compiling pattern source */
+#if SIZEOF_VOID_P >= 8
+    uint16_t required_width;  /* UINT16_MAX means no bound */
+    uint8_t required_length;  /* zero disables the search */
+    uint8_t required_offset;  /* index of first literal opcode */
+#endif
     PyObject *weakreflist; /* List of weak references */
     int isbytes; /* pattern type (1 - bytes, 0 - string, -1 - None) */
 #ifdef Py_DEBUG
