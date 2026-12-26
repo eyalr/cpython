@@ -90,6 +90,15 @@ tag_write(TagIndex tab, uint32_t pos, uint8_t tag, uint32_t ix)
     *tag_at(tab, pos) = tag;
 }
 
+/* A bucket uses at most the low 20 hash bits. Use four independent
+   bits for a preferred position within the bucket. This lets a common
+   hit load the entry number without waiting for a SIMD comparison. */
+static inline uint32_t
+tag_preferred(Py_hash_t hash)
+{
+    return ((uint32_t)hash >> 20) & (TAG_BUCKET_SIZE - 1);
+}
+
 /* A callback can move IDs or delete entries. Numbering is stable while
    the keys and current entry survive, including across a displacement.
    At most two buckets need inspecting for each full-hash candidate. */
@@ -117,6 +126,14 @@ tag_next(PyDictKeysObject *dk, Py_hash_t hash, Py_ssize_t last)
     return next == dk->dk_nentries ? DKIX_EMPTY : next;
 }
 
+static inline bool
+tag_matches(PyObject *stored, PyObject *key, Py_hash_t hash)
+{
+    assert(stored != NULL && PyUnicode_CheckExact(stored));
+    return stored == key ||
+           (unicode_get_hash(stored) == hash && unicode_eq(stored, key));
+}
+
 static inline Py_ssize_t
 tag_lookup(PyDictKeysObject *dk, PyObject *key, Py_hash_t hash)
 {
@@ -124,17 +141,20 @@ tag_lookup(PyDictKeysObject *dk, PyObject *key, Py_hash_t hash)
     uint8_t tag = tag_byte(hash);
     uint32_t home = tag_home(tab, hash);
     PyDictUnicodeEntry *entries = DK_UNICODE_ENTRIES(dk);
+    uint32_t first = home * TAG_BUCKET_SIZE + tag_preferred(hash);
+    if (*tag_at(tab, first) == tag) {
+        uint32_t ix = tag_id(tab, first);
+        if (tag_matches(entries[ix].me_key, key, hash)) {
+            return ix;
+        }
+    }
     for (int probe = 0; probe < 2; probe++) {
         uint32_t b = probe ? tag_other(tab, home, tag) : home;
         uint32_t mask = tag_mask(tab, b, tag);
         while (mask) {
             uint32_t pos = b * TAG_BUCKET_SIZE + __builtin_ctz(mask);
             uint32_t ix = tag_id(tab, pos);
-            PyObject *stored = entries[ix].me_key;
-            assert(stored != NULL && PyUnicode_CheckExact(stored));
-            if (stored == key ||
-                (unicode_get_hash(stored) == hash &&
-                 unicode_eq(stored, key))) {
+            if (tag_matches(entries[ix].me_key, key, hash)) {
                 return ix;
             }
             mask &= mask - 1;
@@ -182,7 +202,11 @@ tag_insert(TagIndex tab, Py_hash_t hash, uint32_t ix)
             return tag_displace(tab, home, b, tag, ix);
         }
     }
-    tag_write(tab, b * TAG_BUCKET_SIZE + __builtin_ctz(free), tag, ix);
+    uint32_t lane = tag_preferred(hash);
+    if (!(free & (1U << lane))) {
+        lane = __builtin_ctz(free);
+    }
+    tag_write(tab, b * TAG_BUCKET_SIZE + lane, tag, ix);
     return true;
 }
 
