@@ -1887,6 +1887,32 @@ SRE(search)(SRE_STATE* state, PatternObject *compiled)
         pattern += 1 + pattern[1];
     }
 
+    /* A single greedy category repeat such as \w+ needs no backtracking.
+       Find the first member and consume the entire run. */
+    /* <REPEAT_ONE> <6> <1> <MAXREPEAT> <CATEGORY> <arg> <SUCCESS> <SUCCESS> */
+    if (pattern[0] == SRE_OP_REPEAT_ONE && pattern[1] == 6 &&
+        pattern[2] == 1 && pattern[3] == SRE_MAXREPEAT &&
+        pattern[4] == SRE_OP_CATEGORY && pattern[7] == SRE_OP_SUCCESS &&
+#ifdef Py_DEBUG
+        state->fail_after_count < 0 &&
+#endif
+        !state->debug) {
+        SRE_CODE category = pattern[5];
+        end = (SRE_CHAR *)state->end;
+        while (ptr < end && !sre_category(category, *ptr)) {
+            ptr++;
+        }
+        if (ptr == end) {
+            return 0;
+        }
+        state->start = ptr;
+        do {
+            ptr++;
+        } while (ptr < end && sre_category(category, *ptr));
+        state->ptr = ptr;
+        return 1;
+    }
+
     /* A nonempty repeat of a set must begin with a member of that set.
        Reuse the existing start scan without copying the set into INFO. */
     if (pattern[0] == SRE_OP_REPEAT_ONE && pattern[2] != 0 &&
