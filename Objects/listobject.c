@@ -2786,6 +2786,188 @@ CopyA:
     return 0;
 }
 
+typedef struct {
+    PyObject **next;
+    PyObject **limit;
+    PyObject **end;
+} MergePageInput;
+
+static PyObject **
+merge_page_address(PyObject **base, PyObject **spare, Py_ssize_t page,
+                   Py_ssize_t full_pages, Py_ssize_t page_size)
+{
+    if (page < full_pages) {
+        return base + page * page_size;
+    }
+    return spare + (page - full_pages) * page_size;
+}
+
+static void
+merge_page_release(MergePageInput *input, const MergePageInput *left,
+                   const MergePageInput *right, PyObject **base,
+                   Py_ssize_t page_size, Py_ssize_t full_pages,
+                   Py_ssize_t shared_page, Py_ssize_t *free_pages,
+                   Py_ssize_t *nfree)
+{
+    if (input->next != input->limit) {
+        return;
+    }
+
+    Py_ssize_t page = (input->next - base - 1) / page_size;
+    if (page < full_pages &&
+        (page != shared_page ||
+         (left->next == left->end &&
+          right->next >= base + (page + 1) * page_size)))
+    {
+        free_pages[(*nfree)++] = page;
+    }
+    Py_ssize_t remaining = input->end - input->next;
+    input->limit = remaining == 0 ? NULL :
+                   input->next + Py_MIN(remaining, page_size);
+}
+
+/* The last short page is placed before restoring the full pages. Fill vacant
+ * destinations first, then rotate the remaining cycles through one spare page.
+ */
+static void
+merge_page_restore(PyObject **base, PyObject **spare, Py_ssize_t page_size,
+                   Py_ssize_t full_pages, Py_ssize_t tail,
+                   Py_ssize_t *output, unsigned char *occupied)
+{
+    const size_t page_bytes = page_size * sizeof(*base);
+    if (tail != 0) {
+        memcpy(base + full_pages * page_size,
+               merge_page_address(base, spare, output[full_pages],
+                                  full_pages, page_size),
+               tail * sizeof(*base));
+    }
+    for (Py_ssize_t page = 0; page < full_pages; page++) {
+        occupied[page] = 0;
+    }
+    for (Py_ssize_t dest = 0; dest < full_pages; dest++) {
+        if (output[dest] < full_pages) {
+            occupied[output[dest]] = 1;
+        }
+    }
+    for (Py_ssize_t dest = 0; dest < full_pages; dest++) {
+        if (occupied[dest]) {
+            continue;
+        }
+        for (Py_ssize_t page = dest; page < full_pages;) {
+            Py_ssize_t source = output[page];
+            memcpy(base + page * page_size,
+                   merge_page_address(base, spare, source, full_pages, page_size),
+                   page_bytes);
+            occupied[page] = 1;
+            output[page] = page;
+            page = source;
+        }
+    }
+
+    PyObject **temp = spare + 3 * page_size;
+    for (Py_ssize_t dest = 0; dest < full_pages; dest++) {
+        if (output[dest] == dest) {
+            continue;
+        }
+        memcpy(temp, base + dest * page_size, page_bytes);
+        Py_ssize_t page = dest;
+        while (output[page] != dest) {
+            Py_ssize_t source = output[page];
+            assert(source < full_pages);
+            memcpy(base + page * page_size, base + source * page_size, page_bytes);
+            output[page] = page;
+            page = source;
+        }
+        memcpy(base + page * page_size, temp, page_bytes);
+        output[page] = page;
+    }
+}
+
+/* Recycle pages within an oversized unkeyed merge, then restore contiguous
+ * order so the Powersort run stack can continue to use ordinary slices.
+ */
+static int
+merge_pages(MergeState *ms, PyObject **base, Py_ssize_t na, Py_ssize_t nb)
+{
+    const Py_ssize_t size = na + nb;
+    Py_ssize_t page_size = 1;
+    while (page_size < size / page_size) {
+        page_size *= 2;
+    }
+    const Py_ssize_t full_pages = size / page_size;
+    const Py_ssize_t tail = size % page_size;
+    const Py_ssize_t shared_page = na % page_size ? na / page_size : -1;
+
+    /* One output descriptor per page and one free-list slot per reusable
+     * page. Three spare pages suffice: at each output page boundary, both
+     * inputs have consumed a whole number of pages' worth of pointers.
+     * At most three partially consumed pages still hold input: one at
+     * each cursor and one straddling the run boundary.
+     */
+    Py_ssize_t *output = PyMem_New(Py_ssize_t, 2 * full_pages + 4);
+    if (output == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    PyObject **spare = PyMem_New(PyObject *, 4 * page_size);
+    if (spare == NULL) {
+        PyMem_Free(output);
+        PyErr_NoMemory();
+        return -1;
+    }
+    Py_ssize_t *free_pages = output + full_pages + 1;
+    Py_ssize_t nfree = 3;
+    for (Py_ssize_t page = 0; page < nfree; page++) {
+        free_pages[page] = full_pages + page;
+    }
+
+    MergePageInput left = {base, base + Py_MIN(na, page_size), base + na};
+    Py_ssize_t right_span = Py_MIN(nb, page_size - na % page_size);
+    MergePageInput right = {base + na, base + na + right_span, base + size};
+    int result = 0;
+    for (Py_ssize_t page = 0; page < full_pages + (tail != 0); page++) {
+        assert(nfree > 0);
+        Py_ssize_t physical = output[page] = free_pages[--nfree];
+        PyObject **dest = merge_page_address(base, spare, physical,
+                                            full_pages, page_size);
+        PyObject **end = dest + (page == full_pages ? tail : page_size);
+        do {
+            if (result == 0 && left.next != left.end && right.next != right.end) {
+                while (dest != end && left.next != left.limit && right.next != right.limit) {
+                    int less = ISLT(*right.next, *left.next);
+                    if (less < 0) {
+                        result = -1;
+                        break;
+                    }
+                    *dest++ = less ? *right.next++ : *left.next++;
+                }
+            }
+            else {
+                /* The tail and the error path both drain unread elements
+                 * without invoking Python. This preserves the input
+                 * permutation even when a comparison raises.
+                 */
+                MergePageInput *input = left.next == left.end ? &right : &left;
+                Py_ssize_t count = Py_MIN(end - dest, input->limit - input->next);
+                memcpy(dest, input->next, count * sizeof(*dest));
+                dest += count;
+                input->next += count;
+            }
+            merge_page_release(&left, &left, &right, base, page_size, full_pages,
+                               shared_page, free_pages, &nfree);
+            merge_page_release(&right, &left, &right, base, page_size, full_pages,
+                               shared_page, free_pages, &nfree);
+        } while (dest != end);
+    }
+    assert(left.next == left.end && right.next == right.end);
+
+    merge_page_restore(base, spare, page_size, full_pages, tail, output,
+                       (unsigned char *)free_pages);
+    PyMem_Free(spare);
+    PyMem_Free(output);
+    return result;
+}
+
 /* Merge the two runs at stack indices i and i+1.
  * Returns 0 on success, -1 on error.
  */
@@ -2834,6 +3016,10 @@ merge_at(MergeState *ms, Py_ssize_t i)
     nb = gallop_left(ms, ssa.keys[na-1], ssb.keys, nb, nb-1);
     if (nb <= 0)
         return nb;
+
+    if (ssa.values == NULL && na >= (1 << 14) && nb >= (1 << 14)) {
+        return merge_pages(ms, ssa.keys, na, nb);
+    }
 
     /* Merge what remains of the runs, using a temp array with
      * min(na, nb) elements.

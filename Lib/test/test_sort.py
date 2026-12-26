@@ -151,6 +151,77 @@ class TestBase(unittest.TestCase):
                 self.assertEqual(forced, native)
 #==============================================================================
 
+class TestLargeMerges(unittest.TestCase):
+    def test_interleaved_runs(self):
+        for left, right in [(16385, 16385), (16386, 16511), (32769, 22517)]:
+            with self.subTest(left=left, right=right):
+                values = list(range(0, 2 * left, 2))
+                values.extend(range(1, 2 * right, 2))
+                expected = sorted(values, key=int)
+                values.sort()
+                self.assertEqual(values, expected)
+
+    @support.nomemtest
+    def test_allocation_failure(self):
+        import _testcapi
+
+        values = list(range(0, 34002, 2)) + list(range(1, 34002, 2))
+        sort = values.sort
+        with self.assertRaises(MemoryError):
+            _testcapi.call_with_nomemory(0, 1, sort)
+        self.assertEqual(sorted(values), list(range(34002)))
+
+    def test_stability_and_recovery(self):
+        size = 17001
+        comparisons = 0
+        on_comparison = None
+
+        class Item:
+            def __init__(self, value, run):
+                self.value = value
+                self.run = run
+
+            def __lt__(self, other):
+                nonlocal comparisons
+                if self.run != other.run:
+                    comparisons += 1
+                    if on_comparison is not None:
+                        on_comparison()
+                return self.value < other.value
+
+        original = [Item(i // 2, run) for run in range(2) for i in range(size)]
+        for reverse in [False, True]:
+            with self.subTest(reverse=reverse):
+                values = original.copy()
+                values.sort(reverse=reverse)
+                expected = sorted(original, key=lambda item: item.value, reverse=reverse)
+                self.assertEqual(values, expected)
+
+        def fail_comparison():
+            if comparisons == fail_at:
+                raise RuntimeError("comparison failed")
+
+        on_comparison = fail_comparison
+        for fail_at in [512, 8192, 32000]:
+            with self.subTest(fail_at=fail_at):
+                comparisons = 0
+                values = original.copy()
+                with self.assertRaisesRegex(RuntimeError, "comparison failed"):
+                    values.sort()
+                self.assertCountEqual(values, original)
+
+        def mutate_list():
+            if comparisons == 512:
+                values.append(None)
+
+        comparisons = 0
+        values = original.copy()
+        on_comparison = mutate_list
+        with self.assertRaisesRegex(ValueError, "list modified"):
+            values.sort()
+        self.assertCountEqual(values, original)
+
+
 class TestBugs(unittest.TestCase):
 
     def test_bug453523(self):
