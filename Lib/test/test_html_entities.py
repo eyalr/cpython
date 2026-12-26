@@ -11,9 +11,12 @@ from test.support import import_helper, script_helper
 
 
 @support.requires_subprocess()
-def run_fresh(source):
-    library = Path(html.__file__).resolve().parents[1]
-    script = f"import sys; sys.path.insert(0, {str(library)!r})\n"
+def run_fresh(source, *, accelerator=None):
+    paths = [str(Path(html.__file__).resolve().parents[1])]
+    extension = getattr(accelerator, "__file__", None)
+    if extension is not None:
+        paths.insert(0, str(Path(extension).resolve().parent))
+    script = f"import sys; sys.path[:0] = {paths!r}\n"
     script += textwrap.dedent(source)
     script_helper.assert_python_ok("-S", "-c", script)
 
@@ -30,7 +33,7 @@ class HtmlEntityTests(unittest.TestCase):
         """)
 
     def test_native_lookup_is_lazy(self):
-        import_helper.import_module("_htmlentities")
+        accelerator = import_helper.import_module("_htmlentities")
         run_fresh(r"""
             import html
             assert html.unescape('&copy; &NotEqualTilde; &Zopf; &copyabc\ud800') == (
@@ -45,14 +48,16 @@ class HtmlEntityTests(unittest.TestCase):
             assert type(entities.html5) is dict
             assert 'html._html5_data' not in sys.modules
             entities.html5['copy;'] = 'changed'
+            entities.html5['NotEqualTilde;'] = 'cached value replaced'
             assert html.unescape('&copy;') == 'changed'
+            assert html.unescape('&NotEqualTilde;') == 'cached value replaced'
             del entities.html5['copy']
             del entities.html5['copy;']
             assert html.unescape('&copy;') == '&copy;'
-        """)
+        """, accelerator=accelerator)
 
     def test_parser_keeps_exact_entity_rule(self):
-        import_helper.import_module("_htmlentities")
+        accelerator = import_helper.import_module("_htmlentities")
         run_fresh(r"""
             import html.parser
             decode = html.parser._unescape_attrvalue
@@ -68,7 +73,7 @@ class HtmlEntityTests(unittest.TestCase):
             table['copy;'] = 'changed'
             table['copycat'] = 'cat'
             assert decode('&copy; &copycat &copy=') == 'changed cat &copy='
-        """)
+        """, accelerator=accelerator)
 
     def test_python_fallback(self):
         run_fresh("""

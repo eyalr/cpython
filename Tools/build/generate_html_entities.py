@@ -94,6 +94,22 @@ def generate(entities):
         yield "    " + ", ".join(entries) + ","
     yield "};"
     yield ""
+    # Open-addressed exact lookup avoids ordered search on recognized names.
+    hash_size = 1 << (len(entities) * 3 // 2).bit_length()
+    exact = [0] * hash_size
+    for index, name in enumerate(entities, 1):
+        hash_value = 2166136261
+        for byte in name.encode("ascii"):
+            hash_value = ((hash_value ^ byte) * 16777619) & 0xffffffff
+        slot = hash_value & (hash_size - 1)
+        while exact[slot] != 0:
+            slot = (slot + 1) & (hash_size - 1)
+        exact[slot] = index
+    yield "static const uint16_t exact_entities[] = {"
+    for i in range(0, len(exact), 16):
+        yield "    " + ", ".join(str(value) for value in exact[i:i + 16]) + ","
+    yield "};"
+    yield ""
     yield "/* Fast paths for common markup characters. */"
     yield "static uint16_t"
     yield "common_entity(const unsigned char *query, Py_ssize_t len)"

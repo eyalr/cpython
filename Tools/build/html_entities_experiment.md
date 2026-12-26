@@ -39,3 +39,26 @@ records. Other differences include later appearance of `html.entities` in
 `sys.modules` and the package namespace. Access through
 `html.entities` still works. The full regression suite and non-POSIX
 builds remain unverified.
+
+The cached lookup version adds an 8 KiB read-only exact-name index. Its
+64-slot cache holds exact immutable Unicode objects and uses 640 bytes of
+module state on the tested 64-bit build. It caches only non-Latin1 values
+because the runtime already caches Latin-1 characters. Each interpreter
+owns its cache. A module critical section protects reference publication
+in free-threaded builds, and string allocation runs outside the lock.
+
+Across eight paired blocks of repeated operations, the prototype saved
+5.7% CPU for common named references, 52.3% for unknown or prefix-only
+references, 3.1% for common parser attributes and 2.8% after materializing
+the public table. A repeated uncommon Unicode reference case remained
+4.4% slower at the paired median. These figures describe the measured
+workloads and host. Additional memory from the cache and the uncommon
+reference slowdown remain provisional costs. The cache does not change
+when a caller mutates the public dictionary, because use of that dictionary
+bypasses the compact path.
+
+On the tested Linux builds, seven focused tests passed with both the GIL
+and the GIL disabled, 114 existing tests passed on the GIL build, and six
+free-threaded workers exercised the compact cache while garbage collection
+ran. A subinterpreter changed its own public dictionary without affecting
+the parent interpreter.
