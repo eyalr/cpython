@@ -181,6 +181,34 @@ class TestLargeMerges(unittest.TestCase):
             _testcapi.call_with_nomemory(0, 1, sort)
         self.assertEqual(sorted(values), list(range(34002)))
 
+    @support.nomemtest
+    def test_page_merge_default_threshold(self):
+        import _testcapi
+        from itertools import islice, repeat
+
+        # The first and last sentinels keep two natural runs and trim out
+        # of the merge. The remaining runs total exactly 2**23 elements.
+        half = 1 << 22
+        values = [0]
+        values.extend(repeat(2, half))
+        values.extend(repeat(1, half))
+        values.append(3)
+        sort = values.sort
+
+        # Page recycling makes two allocations, unlike the buffered merge.
+        with self.assertRaises(MemoryError):
+            _testcapi.call_with_nomemory(1, 2, sort)
+        self.assertEqual(len(values), 2 * half + 2)
+        self.assertEqual(values.count(1), half)
+        self.assertEqual(values.count(2), half)
+        self.assertEqual((values[0], values[-1]), (0, 3))
+
+        sort()
+        self.assertEqual(len(values), 2 * half + 2)
+        self.assertEqual((values[0], values[-1]), (0, 3))
+        self.assertEqual(values.count(2), half)
+        self.assertTrue(all(item == 1 for item in islice(values, 1, half + 1)))
+
     def test_stability_and_recovery(self):
         size = 17001
         comparisons = 0

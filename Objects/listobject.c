@@ -1925,6 +1925,16 @@ sortslice_advance(sortslice *slice, Py_ssize_t n)
 /* Avoid malloc for small temp arrays. */
 #define MERGESTATE_TEMP_SIZE 256
 
+/* Reserve page recycling for merges long enough that a balanced buffered
+ * merge would need about 32 MiB of pointer scratch on a 64-bit build.
+ * A lower threshold can be used to exercise page edge cases in tests.
+ */
+#ifdef _Py_LIST_SORT_TEST_PAGE_MIN_SIZE
+#  define PAGE_MERGE_MIN_SIZE _Py_LIST_SORT_TEST_PAGE_MIN_SIZE
+#else
+#  define PAGE_MERGE_MIN_SIZE (1 << 23)
+#endif
+
 /* The largest value of minrun. This must be a power of 2, and >= 1 */
 #define MAX_MINRUN 64
 #if ((MAX_MINRUN) < 1) || ((MAX_MINRUN) & ((MAX_MINRUN) - 1))
@@ -2452,7 +2462,7 @@ merge_init(MergeState *ms, Py_ssize_t list_size, int has_keyfunc,
     ms->n = 0;
     ms->min_gallop = MIN_GALLOP;
     ms->listlen = list_size;
-    ms->page_merges = !has_keyfunc;
+    ms->page_merges = !has_keyfunc && list_size >= PAGE_MERGE_MIN_SIZE;
     ms->basekeys = lo->keys;
 
     /* State for generating minrun values. See listsort.txt. */
@@ -2945,7 +2955,7 @@ merge_page_chunk(MergeState *ms, MergePageInput *left, MergePageInput *right,
 /* Recycle pages within an oversized unkeyed merge, then restore contiguous
  * order so the Powersort run stack can continue to use ordinary slices.
  */
-static int
+Py_NO_INLINE static int
 merge_pages(MergeState *ms, PyObject **base, Py_ssize_t na, Py_ssize_t nb)
 {
     assert(ms->a.values == NULL);
@@ -3079,7 +3089,7 @@ merge_at(MergeState *ms, Py_ssize_t i)
      * Keep the buffered galloping merges for highly uneven runs and sorts
      * with short runs extended by binary insertion.
      */
-    if (na >= (1 << 14) && nb >= (1 << 14) && ms->page_merges &&
+    if (ms->page_merges && na + nb >= PAGE_MERGE_MIN_SIZE &&
         Py_MAX(na, nb) / 4 <= Py_MIN(na, nb)) {
         return merge_pages(ms, ssa.keys, na, nb);
     }
