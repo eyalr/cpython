@@ -195,9 +195,9 @@ class TestLargeMerges(unittest.TestCase):
         values.append(3)
         sort = values.sort
 
-        # Page recycling makes two allocations, unlike the buffered merge.
+        # A failed scratch allocation must leave the list a permutation.
         with self.assertRaises(MemoryError):
-            _testcapi.call_with_nomemory(1, 2, sort)
+            _testcapi.call_with_nomemory(0, 1, sort)
         self.assertEqual(len(values), 2 * half + 2)
         self.assertEqual(values.count(1), half)
         self.assertEqual(values.count(2), half)
