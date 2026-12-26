@@ -1421,8 +1421,14 @@ _Py_dict_lookup() is general-purpose, and may return DKIX_ERROR if (and only if)
 comparison raises an exception.
 When the key isn't found a DKIX_EMPTY is returned.
 */
+#ifdef USE_TAGGED_INDEX
+static Py_NO_INLINE Py_ssize_t
+dict_lookup_other(PyDictObject *mp, PyObject *key, Py_hash_t hash,
+                  PyObject **value_addr)
+#else
 Py_ssize_t
 _Py_dict_lookup(PyDictObject *mp, PyObject *key, Py_hash_t hash, PyObject **value_addr)
+#endif
 {
     PyDictKeysObject *dk;
     DictKeysKind kind;
@@ -1486,6 +1492,24 @@ start:
 
     return ix;
 }
+
+#ifdef USE_TAGGED_INDEX
+/* Exact strings in a combined Unicode dictionary cannot call back into
+   Python. Keep the common lookup separate from comparison and restart
+   handling. The general path must still handle every kind after a restart. */
+Py_ssize_t
+_Py_dict_lookup(PyDictObject *mp, PyObject *key, Py_hash_t hash, PyObject **value_addr)
+{
+    _Py_CRITICAL_SECTION_ASSERT_OBJECT_LOCKED(mp);
+    PyDictKeysObject *dk = mp->ma_keys;
+    if (dk->dk_kind == DICT_KEYS_UNICODE && PyUnicode_CheckExact(key)) {
+        Py_ssize_t ix = unicodekeys_lookup_unicode(dk, key, hash);
+        *value_addr = ix >= 0 ? DK_UNICODE_ENTRIES(dk)[ix].me_value : NULL;
+        return ix;
+    }
+    return dict_lookup_other(mp, key, hash, value_addr);
+}
+#endif
 
 #ifdef Py_GIL_DISABLED
 static inline void
