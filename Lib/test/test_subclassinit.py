@@ -211,6 +211,31 @@ class Test(unittest.TestCase):
 
         self.assertCountEqual(notified, ['a', 'b', 'c', 'd', 'e'])
 
+    def test_set_name_snapshot_and_lookup_order(self):
+        calls = []
+
+        class Later(str):
+            pass
+
+        def set_name(self, owner, name):
+            calls.append((name, str(self)))
+
+        class First:
+            def __set_name__(self, owner, name):
+                calls.append((name, None))
+                # The snapshot still contains the original value of 'b'.
+                owner.b = Later('replacement')
+                # The hook is looked up when that entry is reached.
+                Later.__set_name__ = set_name
+
+        class A:
+            plain = 'plain'
+            a = First()
+            b = Later('original')
+
+        self.assertEqual(calls, [('a', None), ('b', 'original')])
+        self.assertEqual(A.b, 'replacement')
+
     def test_errors(self):
         class MyMeta(type):
             pass

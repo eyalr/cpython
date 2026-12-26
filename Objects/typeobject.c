@@ -12520,6 +12520,85 @@ slot_update_is_noop(PyTypeObject *type, PyObject *name, PyObject *value,
 }
 #endif
 
+/* Record the slot groups affected by a direct subclass of object's namespace.
+   Return -1 if the whole MRO needs its usual dispatcher fixup. */
+#define MAX_OBJECT_SLOT_OVERRIDES 16
+
+static Py_ssize_t
+collect_object_slot_overrides(PyTypeObject *type, uint8_t *overrides)
+{
+    if (!Py_IS_TYPE(type, &PyType_Type) ||
+        type->tp_base != &PyBaseObject_Type)
+    {
+        return -1;
+    }
+    PyObject *mro = lookup_tp_mro(type);
+    if (PyTuple_GET_SIZE(mro) != 2 ||
+        PyTuple_GET_ITEM(mro, 1) != (PyObject *)&PyBaseObject_Type)
+    {
+        return -1;
+    }
+    PyObject *dict = lookup_tp_dict(type);
+#ifdef Py_GIL_DISABLED
+    /* Use the same locking rule as collect_slot_descrs(). */
+    PyMutex *mutex = &dict->ob_mutex;
+    if (!PyMutex_LockFast(mutex)) {
+        return -1;
+    }
+#endif
+    Py_ssize_t count = -1;
+    if (DK_IS_UNICODE(((PyDictObject *)dict)->ma_keys) &&
+        PyDict_GET_SIZE(dict) <= SLOT_SCAN_MAX_DICT_SIZE)
+    {
+        count = 0;
+        Py_ssize_t pos = 0;
+        PyObject *key, *value;
+        Py_hash_t hash;
+        while (_PyDict_Next(dict, &pos, &key, &value, &hash)) {
+            if (!is_dunder_name(key)) {
+                continue;
+            }
+            Py_ssize_t idx = slotname_lookup(key, hash);
+            if (idx < 0) {
+                continue;
+            }
+#ifdef Py_GIL_DISABLED
+            // Use the descriptor snapshot for overrides in this build.
+            count = -1;
+            break;
+#else
+            const uint8_t *dups = slotdefs_dups[idx];
+            for (uint8_t k = 1; k <= dups[0]; k++) {
+                uint8_t first = dups[k];
+                int offset = slotdefs[first].offset;
+                while (first > 0 && slotdefs[first - 1].offset == offset) {
+                    first--;
+                }
+
+                // Preserve the order used by the full dispatcher fixup.
+                Py_ssize_t i = 0;
+                while (i < count && overrides[i] < first) {
+                    i++;
+                }
+                if (i < count && overrides[i] == first) {
+                    continue;
+                }
+                if (count == MAX_OBJECT_SLOT_OVERRIDES) {
+                    return -1;
+                }
+                memmove(&overrides[i + 1], &overrides[i], count - i);
+                overrides[i] = first;
+                count++;
+            }
+#endif
+        }
+    }
+#ifdef Py_GIL_DISABLED
+    PyMutex_Unlock(mutex);
+#endif
+    return count;
+}
+
 /* Store the proper functions in the slot dispatches at class (type)
    definition time, based upon which operations the class overrides in its
    dict.  The type must not be revealed to other threads yet, so that the
@@ -12530,6 +12609,19 @@ fixup_slot_dispatchers(PyTypeObject *type)
     ASSERT_TYPE_LOCK_HELD();
     ASSERT_WORLD_STOPPED_OR_NEW_TYPE(type);
     assert(!PyErr_Occurred());
+    uint8_t overrides[MAX_OBJECT_SLOT_OVERRIDES];
+    Py_ssize_t count = collect_object_slot_overrides(type, overrides);
+    if (count >= 0) {
+        // type_ready_inherit() leaves richcompare unset for a hash override.
+        if (type->tp_richcompare == NULL) {
+            type->tp_richcompare = PyBaseObject_Type.tp_richcompare;
+        }
+        type->tp_iternext = _PyObject_NextNotImplemented;
+        for (Py_ssize_t i = 0; i < count; i++) {
+            update_one_slot(type, &slotdefs[overrides[i]], NULL, NULL);
+        }
+        return;
+    }
     PyObject *descrs_buf[Py_ARRAY_LENGTH(slotdefs) - 1];
     PyObject **descrs = descrs_buf;
     if (collect_slot_descrs(type, descrs_buf) < 0) {
@@ -12622,12 +12714,44 @@ _PyType_GetSlotWrapperNames(void)
 }
 
 
+/* These exact builtin types cannot implement __set_name__.  A class
+   namespace containing only such values needs no snapshot. */
+static int
+type_dict_needs_set_names(PyObject *dict)
+{
+    int needed = 0;
+    Py_BEGIN_CRITICAL_SECTION(dict);
+    Py_ssize_t pos = 0;
+    PyObject *value;
+    while (PyDict_Next(dict, &pos, NULL, &value)) {
+        PyTypeObject *value_type = Py_TYPE(value);
+        if (value_type != &PyFunction_Type &&
+            value_type != &PyUnicode_Type &&
+            value_type != &PyLong_Type &&
+            value_type != &PyTuple_Type &&
+            value_type != &PyGetSetDescr_Type &&
+            value_type != &PyMemberDescr_Type &&
+            value_type != &PyClassMethod_Type &&
+            value_type != &PyStaticMethod_Type &&
+            !Py_IsNone(value)) {
+            needed = 1;
+            break;
+        }
+    }
+    Py_END_CRITICAL_SECTION();
+    return needed;
+}
+
+
 /* Call __set_name__ on all attributes (including descriptors)
   in a newly generated type */
 static int
 type_new_set_names(PyTypeObject *type)
 {
     PyObject *dict = lookup_tp_dict(type);
+    if (!type_dict_needs_set_names(dict)) {
+        return 0;
+    }
     PyObject *names_to_set = PyDict_Copy(dict);
     if (names_to_set == NULL) {
         return -1;

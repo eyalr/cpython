@@ -137,6 +137,61 @@ del d, statictests, method, method_template
 
 @support.thread_unsafe("callLst is shared between threads")
 class ClassTests(unittest.TestCase):
+    def test_default_slots_and_mutation(self):
+        class Plain:
+            pass
+
+        class Child(Plain):
+            pass
+
+        instances = Plain(), Child()
+        for obj in instances:
+            self.assertEqual(repr(obj), object.__repr__(obj))
+            self.assertEqual(hash(obj), object.__hash__(obj))
+            with self.assertRaises(TypeError):
+                next(obj)
+
+        Plain.__next__ = lambda self: 42
+        for obj in instances:
+            self.assertEqual(next(obj), 42)
+
+        del Plain.__next__
+        for obj in instances:
+            with self.assertRaises(TypeError):
+                next(obj)
+
+    def test_slots_with_protocol_overrides(self):
+        class Sequence:
+            def __new__(cls, values):
+                self = super().__new__(cls)
+                self.values = values
+                return self
+
+            def __getitem__(self, index):
+                return self.values[index]
+
+            def __len__(self):
+                return len(self.values)
+
+            def __eq__(self, other):
+                return isinstance(other, Sequence) and self.values == other.values
+
+        obj = Sequence([1, 2])
+        self.assertEqual(obj[0], 1)
+        self.assertEqual(len(obj), 2)
+        self.assertEqual(list(obj), [1, 2])
+        self.assertEqual(obj, Sequence([1, 2]))
+        self.assertIsNone(Sequence.__hash__)
+        with self.assertRaises(TypeError):
+            hash(obj)
+
+        class CustomHash:
+            def __hash__(self):
+                return 42
+
+        self.assertEqual(hash(CustomHash()), 42)
+        self.assertNotEqual(CustomHash(), CustomHash())
+
     def setUp(self):
         callLst[:] = []
 
