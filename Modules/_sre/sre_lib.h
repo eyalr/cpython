@@ -1745,13 +1745,14 @@ exit:
     return ret; /* should never get here */
 }
 
-#if SIZEOF_SRE_CHAR == 1 && SIZEOF_VOID_P >= 8
+#if SIZEOF_VOID_P >= 8
 /* The first occurrence is a lower bound on the one used by any match.
    Preserve the original subject and all capture positions. */
 static SRE_CHAR *
-SRE(literal_start)(const PatternObject *compiled, const SRE_STATE *state,
-                   SRE_CHAR *start, const SRE_CHAR *end)
+SRE(literal_start)(const PatternObject *compiled, SRE_STATE *state,
+                   SRE_CHAR *start, SRE_CHAR **stop)
 {
+    SRE_CHAR *end = *stop;
     if (!compiled->required_length || end - start < 256 || state->debug) {
         return start;
     }
@@ -1764,19 +1765,63 @@ SRE(literal_start)(const PatternObject *compiled, const SRE_STATE *state,
     const SRE_CODE *needle = compiled->code + compiled->required_offset + 1;
     const Py_ssize_t len = compiled->required_length;
     SRE_CHAR *p = start;
+    Py_ssize_t offset = 0;
     while (limit - p >= len) {
-        p = memchr(p, needle[0], limit - p - len + 1);
-        if (p == NULL) {
+        SRE_CODE ch = needle[2 * offset];
+        SRE_CHAR *found;
+#if SIZEOF_SRE_CHAR == 1
+        if (ch > 255) {
+            return NULL;
+        }
+        found = memchr(p + offset, ch, limit - p - len + 1);
+        if (found == NULL) {
             break;
         }
-        Py_ssize_t i = 1;
+#else
+        const SRE_CHAR *base = state->beginning;
+        Py_ssize_t pos = PyUnicode_FindChar(state->string, ch,
+                                            p - base + offset,
+                                            limit - base - len + 1 + offset, 1);
+        if (pos < 0) {
+            break;
+        }
+        found = (SRE_CHAR *)base + pos;
+#endif
+        p = found - offset;
+        Py_ssize_t i = 0;
         while (i < len && p[i] == needle[2 * i]) {
             i++;
         }
         if (i == len) {
+            /* Retry the filter only after testing through this literal.
+               Amortize the check when many literals are close together. */
+            if (end - p > 64) {
+                *stop = p + 64;
+            }
+            /* If the match uses this literal or a later one, any
+               unbounded part crossing p must also match the run to
+               its left. Only the preceding bounded part can start
+               before the run. */
+            if (compiled->required_repeat) {
+                const SRE_CODE *atom = compiled->code + compiled->required_repeat;
+                if (*atom == SRE_OP_LITERAL) {
+                    while (p > start && p[-1] == atom[1]) {
+                        p--;
+                    }
+                }
+                else {
+                    assert(*atom == SRE_OP_IN);
+                    while (p > start && SRE(charset)(state, atom + 2, p[-1])) {
+                        p--;
+                    }
+                }
+            }
             unsigned int width = compiled->required_width;
             return width != UINT16_MAX && p - start > width ? p - width : start;
         }
+        /* Search for the mismatching character at its required offset.
+           Advancing by only one start keeps overlapping literals. */
+        offset = i;
         p++;
     }
     return NULL;
@@ -1924,27 +1969,29 @@ SRE(search)(SRE_STATE* state, PatternObject *compiled)
 
     if (charset) {
         /* pattern starts with a character from a known set */
-#if SIZEOF_SRE_CHAR == 1 && SIZEOF_VOID_P >= 8
-        ptr = SRE(literal_start)(compiled, state, ptr, end);
-        if (ptr == NULL || ptr > end) {
-            return 0;
-        }
-#endif
         end = (SRE_CHAR *)state->end;
         state->must_advance = 0;
-        for (;;) {
-            while (ptr < end && !SRE(charset)(state, charset, *ptr))
-                ptr++;
-            if (ptr >= end)
+        while (ptr < end) {
+            SRE_CHAR *stop = end;
+#if SIZEOF_VOID_P >= 8
+            ptr = SRE(literal_start)(compiled, state, ptr, &stop);
+            if (ptr == NULL) {
                 return 0;
-            TRACE(("|%p|%p|SEARCH CHARSET\n", pattern, ptr));
-            state->start = ptr;
-            state->ptr = ptr;
-            status = SRE(match)(state, pattern, 0);
-            if (status != 0)
-                break;
-            ptr++;
-            RESET_CAPTURE_GROUP();
+            }
+#endif
+            while (ptr < stop) {
+                while (ptr < stop && !SRE(charset)(state, charset, *ptr))
+                    ptr++;
+                if (ptr >= stop)
+                    break;
+                TRACE(("|%p|%p|SEARCH CHARSET\n", pattern, ptr));
+                state->start = state->ptr = ptr;
+                status = SRE(match)(state, pattern, 0);
+                if (status != 0)
+                    return status;
+                ptr++;
+                RESET_CAPTURE_GROUP();
+            }
         }
     } else {
         /* general case */
@@ -1960,22 +2007,22 @@ SRE(search)(SRE_STATE* state, PatternObject *compiled)
             state->start = state->ptr = ptr = end;
             return 0;
         }
-#if SIZEOF_SRE_CHAR == 1 && SIZEOF_VOID_P >= 8
-        /* Preserve the fast case where the first attempt succeeds. */
-        if (status == 0 && ptr < end) {
-            SRE_CHAR *next = SRE(literal_start)(compiled, state, ptr + 1, end);
+        while (status == 0 && ptr < end) {
+            SRE_CHAR *stop = end;
+#if SIZEOF_VOID_P >= 8
+            SRE_CHAR *next = SRE(literal_start)(compiled, state, ptr + 1, &stop);
             if (next == NULL || next > end) {
                 return 0;
             }
             ptr = next - 1;
-        }
 #endif
-        while (status == 0 && ptr < end) {
-            ptr++;
-            RESET_CAPTURE_GROUP();
-            TRACE(("|%p|%p|SEARCH\n", pattern, ptr));
-            state->start = state->ptr = ptr;
-            status = SRE(match)(state, pattern, 0);
+            do {
+                ptr++;
+                RESET_CAPTURE_GROUP();
+                TRACE(("|%p|%p|SEARCH\n", pattern, ptr));
+                state->start = state->ptr = ptr;
+                status = SRE(match)(state, pattern, 0);
+            } while (status == 0 && ptr < stop);
         }
     }
 

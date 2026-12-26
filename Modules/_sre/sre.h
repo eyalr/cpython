@@ -39,6 +39,9 @@ typedef struct {
 #endif
     PyObject *weakreflist; /* List of weak references */
     int isbytes; /* pattern type (1 - bytes, 0 - string, -1 - None) */
+#if SIZEOF_VOID_P >= 8
+    uint8_t required_repeat;  /* optional repeated atom before the literal */
+#endif
 #ifdef Py_DEBUG
     /* for simulation of user interruption */
     int fail_after_count;

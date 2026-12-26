@@ -74,6 +74,65 @@ class SearchWindowTests(unittest.TestCase):
         self.assertEqual(re.search(r'[x]{2}abc', '\U0001f600' + data.decode()).span(),
                          (501, 506))
 
+    def test_multiple_windows(self):
+        # Earlier occurrences either have no valid prefix or fail later.
+        for marker in ('x', '中', '🐍'):
+            for gap in (0, 63, 64, 65, 256, 800):
+                with self.subTest(marker=marker, gap=gap):
+                    first = marker + '.read(BAD)' + '!' * gap
+                    last = 'alpha.read(ok) beta.read(ok)'
+                    text = first + '.read(ok)' + '!' * 500 + last + '!' * 300
+                    p = re.compile(r'([a-z_][a-z_0-9]*)\.read\((ok)\)')
+                    start = len(first) + len('.read(ok)') + 500
+                    found = list(p.finditer(text))
+                    self.assertEqual([m.groups() for m in found],
+                                     [('alpha', 'ok'), ('beta', 'ok')])
+                    self.assertEqual(found[0].span(), (start, start + 14))
+                    self.assertIsNone(p.search(text, 0, start + 13))
+                    self.assertEqual(p.search(text, start + 1).group(1), 'lpha')
+                    self.assertEqual(p.subn(r'<\1>', text)[1], 2)
+
+    def test_wide_literal_and_repeated_atom(self):
+        for word in ('éko', '中x文', '🙂go', 'a中🙂', '\x00bc'):
+            for suffix in ('', '?', '+'):
+                with self.subTest(word=word, suffix=suffix):
+                    head = '!' * 301 + word + '?' + '!' * 650
+                    text = head + 'aaaa' + word + '!' + '!' * 300
+                    p = re.compile(r'([a-z]*' + suffix + ')'
+                                   + re.escape(word) + '!')
+                    m = p.search(text)
+                    if suffix == '+' and word.startswith('a'):
+                        self.assertIsNone(m)
+                    else:
+                        self.assertEqual(m.span(1), (len(head), len(head) + 4))
+                        self.assertEqual(m.lastindex, 1)
+
+    def test_unbounded_prefix_boundaries(self):
+        # A later match can cross a rejected occurrence of the same literal.
+        text = '!' * 512 + 'aaabc' + 'a' * 500 + 'abc!' + '!' * 300
+        for prefix in ('[a-z]*', '[a-z]*?', '[a-z]{1,65534}',
+                       '[a-z]{1,65535}', '[a-z]{1,65536}', '[a-z]*[abc]*'):
+            with self.subTest(prefix=prefix):
+                m = re.search('(' + prefix + ')abc!', text)
+                self.assertEqual(m.span(1), (512, 1017))
+        text = b'X' + b'!' * 300 + b'a' * 512 + b'token' + b'!' * 260 + b'Y'
+        p = re.compile(rb'(a*)token')
+        for data in (memoryview(text)[1:-1], bytearray(text[1:-1])):
+            self.assertEqual(p.search(data).span(1), (300, 812))
+            self.assertEqual(p.search(data, 400).span(1), (400, 812))
+            self.assertIsNone(p.search(data, 0, 816))
+
+    def test_dense_literal_misses(self):
+        for c in ('a', '中', '🐍'):
+            s = c * 1000 + 'b' + c * 1000 + 'b'
+            p = re.compile('([xy' + c + '])' + c * 2 + 'b')
+            self.assertEqual([m.span() for m in p.finditer(s)],
+                             [(997, 1001), (1998, 2002)])
+            self.assertIsNone(p.search(s, 0, 1000))
+            self.assertEqual(p.search(s, 998).span(), (1998, 2002))
+        data = b'a' * 1024 + b'aba' + b'a' * 500
+        self.assertEqual(re.search(rb'[ab]aaba', data).span(), (1022, 1027))
+
 
 if __name__ == "__main__":
     unittest.main()

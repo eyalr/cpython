@@ -1790,7 +1790,15 @@ pattern_find_literal(PatternObject *self)
     }
     code += (Py_ssize_t)code[1] + 1;
     unsigned int width = 0;
+    const SRE_CODE *repeat = NULL;
     for (int i = 0; i < 12; i++) {
+        /* The repeated atom must end immediately before the literal.
+           Marks and assertions consume no characters. */
+        if (repeat && *code != SRE_OP_MARK && *code != SRE_OP_AT &&
+            *code != SRE_OP_LITERAL) {
+            width = UINT16_MAX;
+            repeat = NULL;
+        }
         switch (*code) {
         case SRE_OP_MARK:
             code += 2;
@@ -1813,17 +1821,20 @@ pattern_find_literal(PatternObject *self)
         case SRE_OP_REPEAT_ONE:
         case SRE_OP_MIN_REPEAT_ONE:
         case SRE_OP_POSSESSIVE_REPEAT_ONE:
-            /* Only count a repeat with exactly one single-unit body.
-               For all others we can still reject an absent literal. */
-            if (code[3] >= UINT16_MAX ||
-                !((code[4] == SRE_OP_LITERAL && code[1] == 6) ||
-                  ((code[4] == SRE_OP_ANY || code[4] == SRE_OP_ANY_ALL)
-                   && code[1] == 5) ||
-                  (code[4] == SRE_OP_IN && code[1] - 5 == code[5]))) {
-                width = UINT16_MAX;
+            if (code[3] >= UINT16_MAX && width < UINT16_MAX &&
+                ((code[4] == SRE_OP_LITERAL && code[1] == 6) ||
+                 (code[4] == SRE_OP_IN && code[1] - 5 == code[5]))) {
+                repeat = code + 4;
+            }
+            else if (code[3] < UINT16_MAX &&
+                     ((code[4] == SRE_OP_LITERAL && code[1] == 6) ||
+                      ((code[4] == SRE_OP_ANY || code[4] == SRE_OP_ANY_ALL)
+                       && code[1] == 5) ||
+                      (code[4] == SRE_OP_IN && code[1] - 5 == code[5]))) {
+                width += code[3];
             }
             else {
-                width += code[3];
+                width = UINT16_MAX;
             }
             code += (Py_ssize_t)code[1] + 1;
             break;
@@ -1833,12 +1844,13 @@ pattern_find_literal(PatternObject *self)
             }
             self->required_offset = (uint8_t)(code - self->code);
             int len = 0;
-            while (len < 16 && *code == SRE_OP_LITERAL && code[1] <= 255) {
+            while (len < 16 && *code == SRE_OP_LITERAL) {
                 len++;
                 code += 2;
             }
             if (len >= 3) {
                 self->required_length = (uint8_t)len;
+                self->required_repeat = repeat ? (uint8_t)(repeat - self->code) : 0;
                 self->required_width = (uint16_t)Py_MIN(width, (unsigned int)UINT16_MAX);
             }
             return;
