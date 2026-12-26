@@ -1949,6 +1949,7 @@ struct s_MergeState {
     Py_ssize_t min_gallop;
 
     Py_ssize_t listlen;     /* len(input_list) - read only */
+    bool page_merges;      /* unkeyed sort of natural runs */
     PyObject **basekeys;    /* base address of keys array - read only */
 
     /* 'a' is temp storage to help with merges.  It contains room for
@@ -2451,6 +2452,7 @@ merge_init(MergeState *ms, Py_ssize_t list_size, int has_keyfunc,
     ms->n = 0;
     ms->min_gallop = MIN_GALLOP;
     ms->listlen = list_size;
+    ms->page_merges = !has_keyfunc;
     ms->basekeys = lo->keys;
 
     /* State for generating minrun values. See listsort.txt. */
@@ -2883,6 +2885,63 @@ merge_page_restore(PyObject **base, PyObject **spare, Py_ssize_t page_size,
     }
 }
 
+/* Merge until the destination or an input reaches a page boundary. If
+ * a run wins a long prefix, gallop only within its current page so the
+ * caller can recycle it as soon as it has been consumed.
+ */
+static int
+merge_page_chunk(MergeState *ms, MergePageInput *left, MergePageInput *right,
+                 PyObject ***dest, PyObject **end)
+{
+    Py_ssize_t room = end - *dest;
+    Py_ssize_t a = Py_MIN(left->limit - left->next, room);
+    Py_ssize_t b = Py_MIN(right->limit - right->next, room);
+    Py_ssize_t count = Py_MIN(a, b);
+    const Py_ssize_t probe = 31;
+    MergePageInput *bulk = NULL;
+    if (a > probe) {
+        int less = ISLT(*right->next, left->next[probe]);
+        if (less < 0) {
+            return -1;
+        }
+        if (!less) {
+            count = gallop_right(ms, *right->next, left->next, a, probe);
+            bulk = left;
+        }
+    }
+    if (bulk == NULL && b > probe) {
+        int less = ISLT(right->next[probe], *left->next);
+        if (less < 0) {
+            return -1;
+        }
+        if (less) {
+            count = gallop_left(ms, *left->next, right->next, b, probe);
+            bulk = right;
+        }
+    }
+    if (bulk != NULL) {
+        if (count < 0) {
+            return -1;
+        }
+        /* Comparisons may be inconsistent and yield an empty prefix. */
+        if (count > 0) {
+            memcpy(*dest, bulk->next, count * sizeof(**dest));
+            *dest += count;
+            bulk->next += count;
+            return 0;
+        }
+        count = Py_MIN(a, b);
+    }
+    for (Py_ssize_t i = 0; i < count; i++) {
+        int less = ISLT(*right->next, *left->next);
+        if (less < 0) {
+            return -1;
+        }
+        *(*dest)++ = less ? *right->next++ : *left->next++;
+    }
+    return 0;
+}
+
 /* Recycle pages within an oversized unkeyed merge, then restore contiguous
  * order so the Powersort run stack can continue to use ordinary slices.
  */
@@ -2904,6 +2963,11 @@ merge_pages(MergeState *ms, PyObject **base, Py_ssize_t na, Py_ssize_t nb)
      * At most three partially consumed pages still hold input: one at
      * each cursor and one straddling the run boundary.
      */
+    if (ms->a.keys != ms->temparray) {
+        merge_freemem(ms);
+        ms->a.keys = ms->temparray;
+        ms->alloced = MERGESTATE_TEMP_SIZE;
+    }
     Py_ssize_t *output = PyMem_New(Py_ssize_t, 2 * full_pages + 4);
     if (output == NULL) {
         PyErr_NoMemory();
@@ -2933,14 +2997,7 @@ merge_pages(MergeState *ms, PyObject **base, Py_ssize_t na, Py_ssize_t nb)
         PyObject **end = dest + (page == full_pages ? tail : page_size);
         do {
             if (result == 0 && left.next != left.end && right.next != right.end) {
-                while (dest != end && left.next != left.limit && right.next != right.limit) {
-                    int less = ISLT(*right.next, *left.next);
-                    if (less < 0) {
-                        result = -1;
-                        break;
-                    }
-                    *dest++ = less ? *right.next++ : *left.next++;
-                }
+                result = merge_page_chunk(ms, &left, &right, &dest, end);
             }
             else {
                 /* The tail and the error path both drain unread elements
@@ -3017,7 +3074,12 @@ merge_at(MergeState *ms, Py_ssize_t i)
     if (nb <= 0)
         return nb;
 
-    if (ssa.values == NULL && na >= (1 << 14) && nb >= (1 << 14)) {
+    /* Reordering whole pages pays off for large, comparable natural runs.
+     * Keep the buffered galloping merges for highly uneven runs and sorts
+     * with short runs extended by binary insertion.
+     */
+    if (na >= (1 << 14) && nb >= (1 << 14) && ms->page_merges &&
+        Py_MAX(na, nb) / 4 <= Py_MIN(na, nb)) {
         return merge_pages(ms, ssa.keys, na, nb);
     }
 
@@ -3530,6 +3592,7 @@ list_sort_impl(PyListObject *self, PyObject *keyfunc, int reverse)
         /* If short, extend to min(minrun, nremaining). */
         minrun = minrun_next(&ms);
         if (n < minrun) {
+            ms.page_merges = false;
             const Py_ssize_t force = nremaining <= minrun ?
                               nremaining : minrun;
             if (binarysort(&ms, &lo, force, n) < 0)

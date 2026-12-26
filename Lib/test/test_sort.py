@@ -161,6 +161,16 @@ class TestLargeMerges(unittest.TestCase):
                 values.sort()
                 self.assertEqual(values, expected)
 
+    def test_galloping_across_pages(self):
+        for block in (31, 128, 512, 4096):
+            with self.subTest(block=block):
+                values = []
+                for offset in (0, block):
+                    for start in range(offset, 65536, 2 * block):
+                        values.extend(range(start, min(start + block, 65536)))
+                values.sort()
+                self.assertEqual(values, list(range(65536)))
+
     @support.nomemtest
     def test_allocation_failure(self):
         import _testcapi
