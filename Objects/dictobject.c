@@ -2242,6 +2242,13 @@ build_indices_unicode(PyDictKeysObject *keys, PyDictUnicodeEntry *ep, Py_ssize_t
         TagIndex tab = tag_index(keys);
         Py_ssize_t i = 0;
         for (; i < n; i++) {
+            if (i + 24 < n) {
+                __builtin_prefetch(ep[i + 24].me_key, 0, 1);
+            }
+            if (i + 8 < n) {
+                Py_hash_t h = unicode_get_hash(ep[i + 8].me_key);
+                __builtin_prefetch(tag_bucket(tab, tag_home(tab, h)), 1, 1);
+            }
             if (!tag_insert(tab, unicode_get_hash(ep[i].me_key), i)) {
                 break;
             }
