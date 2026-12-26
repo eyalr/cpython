@@ -1249,7 +1249,8 @@ trace_to_pyobject(unsigned int domain, const trace_t *trace,
 
 
 typedef struct {
-    _Py_hashtable_t *traces;
+    trace_t *traces;
+    size_t traces_len;
     _Py_hashtable_t *domains;
     _Py_hashtable_t *tracebacks;
     _Py_hashtable_t *filenames;
@@ -1298,24 +1299,30 @@ tracemalloc_copy_traces(_Py_hashtable_t *traces)
 }
 
 
-static _Py_hashtable_t *
-tracemalloc_copy_default_traces(const address_table_t *table)
+static int
+tracemalloc_copy_default_traces(const address_table_t *table,
+                                get_traces_t *get_traces)
 {
-    _Py_hashtable_t *copy = tracemalloc_create_traces_table();
-    if (copy == NULL) {
-        return NULL;
+    if (table->used == 0) {
+        return 0;
     }
+    // Snapshot entries only need the size and traceback. A packed copy also
+    // lets Python object creation proceed without traversing the live table.
+    trace_t *copy = raw_malloc(table->used * sizeof(*copy));
+    if (copy == NULL) {
+        return -1;
+    }
+    size_t used = 0;
     for (size_t i = 0; i < table->capacity; i++) {
         const address_entry_t *entry = &table->entries[i];
-        if (entry->trace.traceback != NULL &&
-            tracemalloc_copy_trace(NULL, TO_PTR(entry->address),
-                                   &entry->trace, copy) < 0)
-        {
-            _Py_hashtable_destroy(copy);
-            return NULL;
+        if (entry->trace.traceback != NULL) {
+            copy[used++] = entry->trace;
         }
     }
-    return copy;
+    assert(used == table->used);
+    get_traces->traces = copy;
+    get_traces->traces_len = used;
+    return 0;
 }
 
 
@@ -1360,13 +1367,8 @@ tracemalloc_copy_domains(_Py_hashtable_t *domains)
 
 
 static int
-tracemalloc_get_traces_fill(_Py_hashtable_t *traces,
-                            const void *key, const void *value,
-                            void *user_data)
+tracemalloc_append_trace(get_traces_t *get_traces, const trace_t *trace)
 {
-    get_traces_t *get_traces = user_data;
-    const trace_t *trace = (const trace_t *)value;
-
     PyObject *tuple = trace_to_pyobject(get_traces->domain, trace,
                                         get_traces->tracebacks,
                                         get_traces->filenames);
@@ -1380,6 +1382,15 @@ tracemalloc_get_traces_fill(_Py_hashtable_t *traces,
         return 1;
     }
     return 0;
+}
+
+
+static int
+tracemalloc_get_traces_fill(_Py_hashtable_t *traces,
+                            const void *key, const void *value,
+                            void *user_data)
+{
+    return tracemalloc_append_trace(user_data, value);
 }
 
 
@@ -1666,6 +1677,7 @@ _PyTraceMalloc_GetTraces(void)
     get_traces_t get_traces;
     get_traces.domain = DEFAULT_DOMAIN;
     get_traces.traces = NULL;
+    get_traces.traces_len = 0;
     get_traces.domains = NULL;
     get_traces.tracebacks = NULL;
     get_traces.filenames = NULL;
@@ -1696,11 +1708,9 @@ _PyTraceMalloc_GetTraces(void)
         goto no_memory;
     }
 
-    // Copy all traces so tracemalloc_get_traces_fill() doesn't have to disable
-    // temporarily tracemalloc which would impact other threads and so would
-    // miss allocations while get_traces() is called.
-    get_traces.traces = tracemalloc_copy_default_traces(tracemalloc_traces);
-    if (get_traces.traces == NULL) {
+    // Preserve the captured entries while creating Python snapshot objects.
+    // Leave tracing enabled for other threads.
+    if (tracemalloc_copy_default_traces(tracemalloc_traces, &get_traces) < 0) {
         goto no_memory;
     }
 
@@ -1710,18 +1720,16 @@ _PyTraceMalloc_GetTraces(void)
     }
 
     // Convert traces to a list of tuples
-    int err = _Py_hashtable_foreach(get_traces.traces,
-                                    tracemalloc_get_traces_fill,
-                                    &get_traces);
-    if (!err) {
-        err = _Py_hashtable_foreach(get_traces.domains,
-                                    tracemalloc_get_traces_domain,
-                                    &get_traces);
+    for (size_t i = 0; i < get_traces.traces_len; i++) {
+        if (tracemalloc_append_trace(&get_traces, &get_traces.traces[i])) {
+            Py_CLEAR(get_traces.list);
+            goto finally;
+        }
     }
-
-    if (err) {
+    if (_Py_hashtable_foreach(get_traces.domains,
+                             tracemalloc_get_traces_domain, &get_traces))
+    {
         Py_CLEAR(get_traces.list);
-        goto finally;
     }
     goto finally;
 
@@ -1741,7 +1749,7 @@ finally:
         _Py_hashtable_destroy(get_traces.filenames);
     }
     if (get_traces.traces != NULL) {
-        _Py_hashtable_destroy(get_traces.traces);
+        raw_free(get_traces.traces);
     }
     if (get_traces.domains != NULL) {
         _Py_hashtable_destroy(get_traces.domains);
