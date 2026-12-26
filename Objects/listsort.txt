@@ -548,6 +548,18 @@ that we're willing to gamble a little to win a lot, even though the net
 expectation is negative for random data.
 
 
+For large lists sorted without a key function, merge scratch space is capped
+at one eighth of the length of the entire list. If both trimmed runs exceed
+this cap, bisect the longer run and find the matching cut in the other.
+Search for the first equal element in B for a pivot from A, or the position
+after the last equal element in A for a pivot from B, so equal elements in A
+still precede equal elements in B. Rotate the second part of A and the first
+part of B to make two adjacent pairs of runs. Reapply the trimming and merge
+each pair. A rotation completes before comparing again, so the existing
+error handling in merge_lo and merge_hi still leaves a permutation of the
+input.
+
+
 Merge Algorithms
 ----------------
 merge_lo() and merge_hi() are where the bulk of the time is spent.  merge_lo

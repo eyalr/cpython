@@ -186,6 +186,107 @@ class TestBugs(unittest.TestCase):
             self.assertRaises(ValueError, L.sort, key=cmp_to_key(mutating_cmp))
             memorywaster = [memorywaster]
 
+class TestLargeMerges(unittest.TestCase):
+    def test_interleaved_runs(self):
+        for n in (65535, 65536, 65537):
+            with self.subTest(n=n):
+                values = list(range(0, n, 2)) + list(range(1, n, 2))
+                self.assertEqual(sorted(values), list(range(n)))
+
+    def test_random(self):
+        values = list(range(65536))
+        random.Random(0).shuffle(values)
+        values.sort()
+        self.assertEqual(values, list(range(len(values))))
+
+    def test_duplicate_runs(self):
+        class Record:
+            __slots__ = ('rank',)
+
+            def __init__(self, rank):
+                self.rank = rank
+
+            def __lt__(self, other):
+                return self.rank < other.rank
+
+        left = [Record(4 * (i // 3) + 2 * (i % 3 != 0))
+                for i in range(32768)]
+        right = [Record(4 * (i // 3) + 1 + (i % 3 != 0))
+                 for i in range(32769)]
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                data = left + right
+                expected = sorted(data, key=lambda item: item.rank, reverse=reverse)
+                data.sort(reverse=reverse)
+                self.assertEqual(data, expected)
+
+    def test_comparison_exception(self):
+        class Record:
+            __slots__ = ('value', 'run')
+            compared = 0
+            fail_at = 0
+
+            def __init__(self, value, run):
+                self.value = value
+                self.run = run
+
+            def __lt__(self, other):
+                if self.run != other.run:
+                    Record.compared += 1
+                    if Record.compared == Record.fail_at:
+                        raise RuntimeError('comparison failed')
+                return self.value < other.value
+
+        original = ([Record(i, 0) for i in range(0, 65536, 2)] +
+                    [Record(i, 1) for i in range(1, 65536, 2)])
+        identities = {id(item) for item in original}
+        for limit in (1, 40, 1000, 50000):
+            with self.subTest(limit=limit):
+                Record.compared = 0
+                Record.fail_at = limit
+                data = original.copy()
+                with self.assertRaisesRegex(RuntimeError, 'comparison failed'):
+                    data.sort()
+                self.assertEqual(len(data), len(original))
+                self.assertEqual({id(item) for item in data}, identities)
+
+    def test_reentrant_mutation(self):
+        class Record:
+            __slots__ = ('value', 'run')
+            compared = 0
+
+            def __init__(self, value, run):
+                self.value = value
+                self.run = run
+
+            def __lt__(self, other):
+                if self.run != other.run:
+                    Record.compared += 1
+                    if Record.compared == 1000:
+                        data.extend((2, 1))
+                        data.sort()
+                return self.value < other.value
+
+        data = ([Record(i, 0) for i in range(0, 65536, 2)] +
+                [Record(i, 1) for i in range(1, 65536, 2)])
+        identities = {id(item) for item in data}
+        with self.assertRaisesRegex(ValueError, 'list modified during sort'):
+            data.sort()
+        self.assertEqual(len(data), len(identities))
+        self.assertEqual({id(item) for item in data}, identities)
+
+    @support.nomemtest
+    def test_scratch_allocation_failure(self):
+        import _testcapi
+
+        data = list(range(0, 65536, 2)) + list(range(1, 65536, 2))
+        identities = {id(item) for item in data}
+        with self.assertRaises(MemoryError):
+            _testcapi.call_with_nomemory(0, 0, data.sort)
+        self.assertEqual(len(data), len(identities))
+        self.assertEqual({id(item) for item in data}, identities)
+
+
 #==============================================================================
 
 class TestDecorateSortUndecorate(unittest.TestCase):

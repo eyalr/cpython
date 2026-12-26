@@ -2786,6 +2786,129 @@ CopyA:
     return 0;
 }
 
+/* Use at most one eighth of the list's length in merge scratch space
+ * for large sorts without a key function.
+ */
+#define LIST_MERGE_BUDGET_THRESHOLD (1 << 16)
+
+/* Rotate two adjacent blocks into the opposite order, keeping the
+ * order inside each block. Exchange equally sized ends of the blocks
+ * until the rest can be rotated using the available scratch space.
+ */
+static void
+merge_rotate(MergeState *ms, PyObject **base, Py_ssize_t na, Py_ssize_t nb)
+{
+    while (na > ms->alloced && nb > ms->alloced) {
+        Py_ssize_t n = Py_MIN(na, nb);
+        PyObject **right = base + Py_MAX(na, nb);
+        for (Py_ssize_t i = 0; i < n; i++) {
+            PyObject *tmp = base[i];
+            base[i] = right[i];
+            right[i] = tmp;
+        }
+        if (na <= nb) {
+            nb -= n;
+        }
+        else {
+            base += n;
+            na -= n;
+        }
+    }
+    if (na == 0 || nb == 0) {
+        return;
+    }
+    size_t left = (size_t)na * sizeof(PyObject *);
+    size_t right = (size_t)nb * sizeof(PyObject *);
+    if (na <= nb) {
+        memcpy(ms->a.keys, base, left);
+        memmove(base, base + na, right);
+        memcpy(base + nb, ms->a.keys, left);
+    }
+    else {
+        memcpy(ms->a.keys, base + na, right);
+        memmove(base + nb, base, left);
+        memcpy(base, ms->a.keys, right);
+    }
+}
+
+/* Merge adjacent runs, trimming already ordered elements from the ends.
+ * Every step leaves a permutation of the input even if a later
+ * comparison or allocation fails.
+ */
+static int
+merge_adjacent(MergeState *ms, sortslice ssa, Py_ssize_t na,
+               sortslice ssb, Py_ssize_t nb)
+{
+    Py_ssize_t k;
+
+    /* Where does b start in a?  Elements in a before that can be
+     * ignored (already in place).
+     */
+    k = gallop_right(ms, *ssb.keys, ssa.keys, na, 0);
+    if (k < 0)
+        return -1;
+    sortslice_advance(&ssa, k);
+    na -= k;
+    if (na == 0)
+        return 0;
+
+    /* Where does a end in b?  Elements in b after that can be
+     * ignored (already in place).
+     */
+    nb = gallop_left(ms, ssa.keys[na-1], ssb.keys, nb, nb-1);
+    if (nb <= 0)
+        return nb;
+
+    Py_ssize_t limit = ms->listlen / 8;
+    if (na > limit && nb > limit && ssa.values == NULL &&
+        ms->listlen >= LIST_MERGE_BUDGET_THRESHOLD)
+    {
+        /* Bisect the longer run. Equal items from the left run go
+         * before equal items from the right run in both submerges.
+         */
+        Py_ssize_t a, b;
+        if (na >= nb) {
+            a = na / 2;
+            b = gallop_left(ms, ssa.keys[a], ssb.keys, nb, nb / 2);
+            if (b < 0) {
+                return -1;
+            }
+        }
+        else {
+            b = nb / 2;
+            a = gallop_right(ms, ssb.keys[b], ssa.keys, na, na / 2);
+            if (a < 0) {
+                return -1;
+            }
+        }
+        if (MERGE_GETMEM(ms, limit) < 0) {
+            return -1;
+        }
+
+        merge_rotate(ms, ssa.keys + a, na - a, b);
+        sortslice middle = {ssa.keys + a + b, NULL};
+        if (a > 0 && b > 0) {
+            sortslice left_right = {ssa.keys + a, NULL};
+            if (merge_adjacent(ms, ssa, a, left_right, b) < 0) {
+                return -1;
+            }
+        }
+        if (a < na && b < nb) {
+            sortslice right_right = {ssb.keys + b, NULL};
+            return merge_adjacent(ms, middle, na - a, right_right, nb - b);
+        }
+        return 0;
+    }
+
+    /* Merge what remains of the runs, using a temp array with
+     * min(na, nb) elements.
+     */
+    if (na <= nb)
+        return merge_lo(ms, ssa, na, ssb, nb);
+    else
+        return merge_hi(ms, ssa, na, ssb, nb);
+}
+
 /* Merge the two runs at stack indices i and i+1.
  * Returns 0 on success, -1 on error.
  */
@@ -2794,7 +2917,6 @@ merge_at(MergeState *ms, Py_ssize_t i)
 {
     sortslice ssa, ssb;
     Py_ssize_t na, nb;
-    Py_ssize_t k;
 
     assert(ms != NULL);
     assert(ms->n >= 2);
@@ -2817,31 +2939,7 @@ merge_at(MergeState *ms, Py_ssize_t i)
         ms->pending[i+1] = ms->pending[i+2];
     --ms->n;
 
-    /* Where does b start in a?  Elements in a before that can be
-     * ignored (already in place).
-     */
-    k = gallop_right(ms, *ssb.keys, ssa.keys, na, 0);
-    if (k < 0)
-        return -1;
-    sortslice_advance(&ssa, k);
-    na -= k;
-    if (na == 0)
-        return 0;
-
-    /* Where does a end in b?  Elements in b after that can be
-     * ignored (already in place).
-     */
-    nb = gallop_left(ms, ssa.keys[na-1], ssb.keys, nb, nb-1);
-    if (nb <= 0)
-        return nb;
-
-    /* Merge what remains of the runs, using a temp array with
-     * min(na, nb) elements.
-     */
-    if (na <= nb)
-        return merge_lo(ms, ssa, na, ssb, nb);
-    else
-        return merge_hi(ms, ssa, na, ssb, nb);
+    return merge_adjacent(ms, ssa, na, ssb, nb);
 }
 
 /* Two adjacent runs begin at index s1. The first run has length n1, and
