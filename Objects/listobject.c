@@ -1949,7 +1949,6 @@ struct s_MergeState {
     Py_ssize_t min_gallop;
 
     Py_ssize_t listlen;     /* len(input_list) - read only */
-    bool page_merges;      /* unkeyed sort of natural runs */
     PyObject **basekeys;    /* base address of keys array - read only */
 
     /* 'a' is temp storage to help with merges.  It contains room for
@@ -1968,6 +1967,7 @@ struct s_MergeState {
      * and keeping all the info explicit simplifies the code.
      */
     int n;
+    bool page_merges;  /* unkeyed, with no runs extended by insertion */
     struct s_slice pending[MAX_MERGE_PENDING];
 
     /* 'a' points to this when possible, rather than muck with malloc. */
@@ -2948,6 +2948,7 @@ merge_page_chunk(MergeState *ms, MergePageInput *left, MergePageInput *right,
 static int
 merge_pages(MergeState *ms, PyObject **base, Py_ssize_t na, Py_ssize_t nb)
 {
+    assert(ms->a.values == NULL);
     const Py_ssize_t size = na + nb;
     Py_ssize_t page_size = 1;
     while (page_size < size / page_size) {

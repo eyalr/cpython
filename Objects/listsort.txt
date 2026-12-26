@@ -548,6 +548,15 @@ that we're willing to gamble a little to win a lot, even though the net
 expectation is negative for random data.
 
 
+For large, similarly sized natural runs in a sort without a key function,
+merge_pages() reuses storage from pages that the merge has completely read.
+Page size is a power of two approximately equal to the square root of the
+combined length. Spare pages and page descriptors take O(sqrt(N)) temporary
+space. Galloping stays within each input's current page. The merge restores
+the pages to contiguous order before returning, including after a comparison
+error, when it drains unread input without making further comparisons.
+
+
 Merge Algorithms
 ----------------
 merge_lo() and merge_hi() are where the bulk of the time is spent.  merge_lo
