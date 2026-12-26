@@ -522,6 +522,22 @@ dictkeys_decref(PyDictKeysObject *dk, bool use_qsbr)
     }
 }
 
+/* A 32-bit index for a table with at most 2**24 slots has room for
+   seven hash bits below the sign bit. Negative sentinels stay intact.
+   Only exact-string combined tables use this fast reject. */
+#if SIZEOF_VOID_P > 4 && !defined(Py_GIL_DISABLED)
+#  define USE_INDEX_TAGS
+#  define INDEX_MASK 0x00ffffff
+#  define INDEX_TAG(hash) ((uint32_t)((uint64_t)(hash) >> 57) << 24)
+
+static inline bool
+uses_index_tags(const PyDictKeysObject *keys)
+{
+    return (unsigned)DK_LOG_SIZE(keys) - 16U <= 8U &&
+           keys->dk_kind == DICT_KEYS_UNICODE;
+}
+#endif
+
 /* lookup indices.  returns DKIX_EMPTY, DKIX_DUMMY, or ix >=0 */
 static inline Py_ssize_t
 dictkeys_get_index(const PyDictKeysObject *keys, Py_ssize_t i)
@@ -542,6 +558,11 @@ dictkeys_get_index(const PyDictKeysObject *keys, Py_ssize_t i)
 #endif
     else {
         ix = LOAD_INDEX(keys, 32, i);
+#ifdef USE_INDEX_TAGS
+        if (ix >= 0 && log2size <= 24) {
+            ix &= INDEX_MASK;
+        }
+#endif
     }
     assert(ix >= DKIX_DUMMY);
     return ix;
@@ -575,6 +596,19 @@ dictkeys_set_index(PyDictKeysObject *keys, Py_ssize_t i, Py_ssize_t ix)
     }
 }
 
+
+static inline void
+set_index_with_hash(PyDictKeysObject *keys, size_t pos,
+                    Py_ssize_t ix, Py_hash_t hash)
+{
+#ifdef USE_INDEX_TAGS
+    if (uses_index_tags(keys)) {
+        assert(ix >= 0 && ix <= INDEX_MASK);
+        ix |= INDEX_TAG(hash);
+    }
+#endif
+    dictkeys_set_index(keys, pos, ix);
+}
 
 /* USABLE_FRACTION is the maximum dictionary load.
  * Increasing this ratio makes dictionaries more dense resulting in more
@@ -1207,9 +1241,53 @@ compare_unicode_unicode(PyDictObject *mp, PyDictKeysObject *dk,
     return 0;
 }
 
+#ifdef USE_INDEX_TAGS
+static inline Py_ssize_t
+lookup_with_tag(PyDictKeysObject *dk, PyObject *key, Py_hash_t hash)
+{
+    size_t mask = DK_MASK(dk);
+    size_t i = (size_t)hash & mask;
+    size_t perturb = hash;
+    uint32_t tag = INDEX_TAG(hash);
+    PyDictUnicodeEntry *entries = DK_UNICODE_ENTRIES(dk);
+    for (;;) {
+        int32_t word = LOAD_INDEX(dk, 32, i);
+        if (((uint32_t)word & ~INDEX_MASK) == tag) {
+            Py_ssize_t ix = word & INDEX_MASK;
+            if (compare_unicode_unicode(NULL, dk, entries, ix, key, hash)) {
+                return ix;
+            }
+        }
+        else if (word == DKIX_EMPTY) {
+            return DKIX_EMPTY;
+        }
+        perturb >>= PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & mask;
+
+        word = LOAD_INDEX(dk, 32, i);
+        if (((uint32_t)word & ~INDEX_MASK) == tag) {
+            Py_ssize_t ix = word & INDEX_MASK;
+            if (compare_unicode_unicode(NULL, dk, entries, ix, key, hash)) {
+                return ix;
+            }
+        }
+        else if (word == DKIX_EMPTY) {
+            return DKIX_EMPTY;
+        }
+        perturb >>= PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & mask;
+    }
+}
+#endif
+
 static Py_ssize_t _Py_HOT_FUNCTION
 unicodekeys_lookup_unicode(PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
 {
+#ifdef USE_INDEX_TAGS
+    if (uses_index_tags(dk)) {
+        return lookup_with_tag(dk, key, hash);
+    }
+#endif
     return do_lookup(NULL, dk, key, hash, compare_unicode_unicode);
 }
 
@@ -1359,8 +1437,14 @@ _Py_dict_lookup() is general-purpose, and may return DKIX_ERROR if (and only if)
 comparison raises an exception.
 When the key isn't found a DKIX_EMPTY is returned.
 */
+#ifdef USE_INDEX_TAGS
+static Py_NO_INLINE Py_ssize_t
+dict_lookup_other(PyDictObject *mp, PyObject *key, Py_hash_t hash,
+                  PyObject **value_addr)
+#else
 Py_ssize_t
 _Py_dict_lookup(PyDictObject *mp, PyObject *key, Py_hash_t hash, PyObject **value_addr)
+#endif
 {
     PyDictKeysObject *dk;
     DictKeysKind kind;
@@ -1424,6 +1508,24 @@ start:
 
     return ix;
 }
+
+#ifdef USE_INDEX_TAGS
+/* Exact strings in a combined Unicode dictionary cannot call back into
+   Python. Keep the common lookup separate from comparison and restart
+   handling. The general path must still handle every kind after a restart. */
+Py_ssize_t
+_Py_dict_lookup(PyDictObject *mp, PyObject *key, Py_hash_t hash, PyObject **value_addr)
+{
+    _Py_CRITICAL_SECTION_ASSERT_OBJECT_LOCKED(mp);
+    PyDictKeysObject *dk = mp->ma_keys;
+    if (dk->dk_kind == DICT_KEYS_UNICODE && PyUnicode_CheckExact(key)) {
+        Py_ssize_t ix = unicodekeys_lookup_unicode(dk, key, hash);
+        *value_addr = ix >= 0 ? DK_UNICODE_ENTRIES(dk)[ix].me_value : NULL;
+        return ix;
+    }
+    return dict_lookup_other(mp, key, hash, value_addr);
+}
+#endif
 
 #ifdef Py_GIL_DISABLED
 static inline void
@@ -1922,7 +2024,7 @@ insert_combined_dict(PyDictObject *mp,
     FT_ATOMIC_STORE_UINT32_RELAXED(mp->ma_keys->dk_version, 0);
 
     Py_ssize_t hashpos = find_empty_slot(mp->ma_keys, hash);
-    dictkeys_set_index(mp->ma_keys, hashpos, mp->ma_keys->dk_nentries);
+    set_index_with_hash(mp->ma_keys, hashpos, mp->ma_keys->dk_nentries, hash);
 
     if (DK_IS_UNICODE(mp->ma_keys)) {
         PyDictUnicodeEntry *ep;
@@ -2175,7 +2277,7 @@ build_indices_unicode(PyDictKeysObject *keys, PyDictUnicodeEntry *ep, Py_ssize_t
             perturb >>= PERTURB_SHIFT;
             i = mask & (i*5 + perturb + 1);
         }
-        dictkeys_set_index(keys, i, ix);
+        set_index_with_hash(keys, i, ix, hash);
     }
 }
 
