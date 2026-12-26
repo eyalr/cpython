@@ -218,6 +218,9 @@ struct _dictkeysobject {
 #ifdef Py_GIL_DISABLED
     /* Lock used to protect shared keys */
     PyMutex dk_mutex;
+#else
+    /* Occupies padding in GIL builds. Zero for the ordinary index. */
+    uint8_t dk_tagged;
 #endif
 
     /* Version number -- Reset to 0 by any modification to keys */
@@ -230,7 +233,9 @@ struct _dictkeysobject {
     Py_ssize_t dk_nentries;
 
 
-    /* Actual hash table of dk_size entries. It holds indices in dk_entries,
+    /* A tagged index uses this same space for tags and entry numbers
+       (see Objects/dict_tagged.h). The ordinary index has dk_size slots.
+       It holds indices in dk_entries,
        or DKIX_EMPTY(-1) or DKIX_DUMMY(-2).
 
        Indices must be: 0 <= indice < USABLE_FRACTION(dk_size).

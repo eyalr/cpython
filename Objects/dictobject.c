@@ -32,7 +32,10 @@ layout:
 |                     |
 +---------------------+
 
-dk_indices is actual hashtable.  It holds index in entries, or DKIX_EMPTY(-1)
+The tagged layout for large combined Unicode tables is described in
+dict_tagged.h. It changes only the contents of dk_indices.
+
+The ordinary dk_indices holds indices in entries, or DKIX_EMPTY(-1)
 or DKIX_DUMMY(-2).
 Size of indices is dk_size.  Type of each index in indices varies with dk_size:
 
@@ -576,6 +579,13 @@ dictkeys_set_index(PyDictKeysObject *keys, Py_ssize_t i, Py_ssize_t ix)
 }
 
 
+#if !defined(Py_GIL_DISABLED) && SIZEOF_VOID_P == 8 \
+        && defined(__SSE2__) && defined(__GNUC__) && !defined(WORDS_BIGENDIAN)
+#  define USE_TAGGED_INDEX
+static Py_ssize_t find_empty_slot(PyDictKeysObject *, Py_hash_t);
+#  include "dict_tagged.h"
+#endif
+
 /* USABLE_FRACTION is the maximum dictionary load.
  * Increasing this ratio makes dictionaries more dense resulting in more
  * collisions.  Decreasing it improves sparseness at the expense of spreading
@@ -649,6 +659,8 @@ static PyDictKeysObject empty_keys_struct = {
         DICT_KEYS_UNICODE, /* dk_kind */
 #ifdef Py_GIL_DISABLED
         {0}, /* dk_mutex */
+#else
+        0, /* dk_tagged */
 #endif
         1, /* dk_version */
         0, /* dk_usable (immutable) */
@@ -736,9 +748,17 @@ _PyDict_CheckConsistency(PyObject *op, int check_content)
 
     if (check_content) {
         LOCK_KEYS_IF_SPLIT(keys, keys->dk_kind);
-        for (Py_ssize_t i=0; i < DK_SIZE(keys); i++) {
-            Py_ssize_t ix = dictkeys_get_index(keys, i);
-            CHECK(DKIX_DUMMY <= ix && ix <= usable);
+#ifdef USE_TAGGED_INDEX
+        if (keys->dk_tagged) {
+            CHECK(tag_consistent(keys, mp->ma_used));
+        }
+        else
+#endif
+        {
+            for (Py_ssize_t i=0; i < DK_SIZE(keys); i++) {
+                Py_ssize_t ix = dictkeys_get_index(keys, i);
+                CHECK(DKIX_DUMMY <= ix && ix <= usable);
+            }
         }
 
         if (keys->dk_kind == DICT_KEYS_GENERAL) {
@@ -836,11 +856,22 @@ init_keys_object(PyDictKeysObject* dk, uint8_t log2_size, int log2_bytes, int ki
     dk->dk_kind = kind;
 #ifdef Py_GIL_DISABLED
     dk->dk_mutex = (PyMutex){0};
+#else
+    dk->dk_tagged = 0;
 #endif
     dk->dk_nentries = 0;
     dk->dk_usable = usable;
     dk->dk_version = 0;
-    memset(&dk->dk_indices[0], 0xff, ((size_t)1 << log2_bytes));
+#ifdef USE_TAGGED_INDEX
+    if (kind == DICT_KEYS_UNICODE && log2_size >= 16 && log2_size <= 24) {
+        dk->dk_tagged = 1;
+        memset(dk->dk_indices, 0, (size_t)1 << log2_bytes);
+    }
+    else
+#endif
+    {
+        memset(dk->dk_indices, 0xff, (size_t)1 << log2_bytes);
+    }
     memset(&dk->dk_indices[(size_t)1 << log2_bytes], 0, entry_size * usable);
 }
 
@@ -1189,6 +1220,16 @@ compare_unicode_generic(PyDictObject *mp, PyDictKeysObject *dk,
 static Py_ssize_t
 unicodekeys_lookup_generic(PyDictObject *mp, PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
 {
+#ifdef USE_TAGGED_INDEX
+    if (__builtin_expect(dk->dk_tagged, 0)) {
+        if (tag_lookup(dk, NULL, hash) < 0) {
+            return DKIX_EMPTY;
+        }
+        /* A non-exact comparison can run Python and relocate indices.
+           Resume with the ordinary mutation-aware lookup before calling it. */
+        tag_revert(dk);
+    }
+#endif
     return do_lookup(mp, dk, key, hash, compare_unicode_generic);
 }
 
@@ -1210,6 +1251,11 @@ compare_unicode_unicode(PyDictObject *mp, PyDictKeysObject *dk,
 static Py_ssize_t _Py_HOT_FUNCTION
 unicodekeys_lookup_unicode(PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
 {
+#ifdef USE_TAGGED_INDEX
+    if (__builtin_expect(dk->dk_tagged, 0)) {
+        return tag_lookup(dk, key, hash);
+    }
+#endif
     return do_lookup(NULL, dk, key, hash, compare_unicode_unicode);
 }
 
@@ -1921,8 +1967,17 @@ insert_combined_dict(PyDictObject *mp,
     _PyDict_NotifyEvent(PyDict_EVENT_ADDED, mp, key, value);
     FT_ATOMIC_STORE_UINT32_RELAXED(mp->ma_keys->dk_version, 0);
 
-    Py_ssize_t hashpos = find_empty_slot(mp->ma_keys, hash);
-    dictkeys_set_index(mp->ma_keys, hashpos, mp->ma_keys->dk_nentries);
+    PyDictKeysObject *dk = mp->ma_keys;
+#ifdef USE_TAGGED_INDEX
+    if (dk->dk_tagged && !tag_insert(tag_index(dk), hash, dk->dk_nentries)) {
+        tag_revert(dk);
+    }
+    if (!dk->dk_tagged)
+#endif
+    {
+        Py_ssize_t hashpos = find_empty_slot(dk, hash);
+        dictkeys_set_index(dk, hashpos, dk->dk_nentries);
+    }
 
     if (DK_IS_UNICODE(mp->ma_keys)) {
         PyDictUnicodeEntry *ep;
@@ -2166,6 +2221,23 @@ build_indices_generic(PyDictKeysObject *keys, PyDictKeyEntry *ep, Py_ssize_t n)
 static void
 build_indices_unicode(PyDictKeysObject *keys, PyDictUnicodeEntry *ep, Py_ssize_t n)
 {
+#ifdef USE_TAGGED_INDEX
+    if (keys->dk_tagged) {
+        TagIndex tab = tag_index(keys);
+        Py_ssize_t i = 0;
+        for (; i < n; i++) {
+            if (!tag_insert(tab, unicode_get_hash(ep[i].me_key), i)) {
+                break;
+            }
+        }
+        if (i == n) {
+            return;
+        }
+        /* dk_nentries may not have been set yet. Rebuild all n entries. */
+        keys->dk_tagged = 0;
+        memset(keys->dk_indices, 0xff, (size_t)1 << keys->dk_log2_index_bytes);
+    }
+#endif
     size_t mask = DK_MASK(keys);
     for (Py_ssize_t ix = 0; ix != n; ix++, ep++) {
         Py_hash_t hash = unicode_get_hash(ep->me_key);
@@ -3005,6 +3077,22 @@ delete_index_from_values(PyDictValues *values, Py_ssize_t ix)
     FT_ATOMIC_STORE_UINT8_RELEASE(values->size, size);
 }
 
+static inline void
+remove_index(PyDictKeysObject *keys, Py_hash_t hash, Py_ssize_t ix)
+{
+    assert(keys->dk_version == 0);
+#ifdef USE_TAGGED_INDEX
+    if (keys->dk_tagged) {
+        tag_remove(keys, hash, ix);
+        return;
+    }
+#endif
+    Py_ssize_t pos = lookdict_index(keys, hash, ix);
+    assert(pos >= 0);
+    assert(dictkeys_get_index(keys, pos) == ix);
+    dictkeys_set_index(keys, pos, DKIX_DUMMY);
+}
+
 static void
 delitem_common(PyDictObject *mp, Py_hash_t hash, Py_ssize_t ix,
                PyObject *old_value)
@@ -3023,11 +3111,8 @@ delitem_common(PyDictObject *mp, Py_hash_t hash, Py_ssize_t ix,
         ASSERT_CONSISTENT(mp);
     }
     else {
-        Py_ssize_t hashpos = lookdict_index(mp->ma_keys, hash, ix);
-        assert(hashpos >= 0);
-
         FT_ATOMIC_STORE_UINT32_RELAXED(mp->ma_keys->dk_version, 0);
-        dictkeys_set_index(mp->ma_keys, hashpos, DKIX_DUMMY);
+        remove_index(mp->ma_keys, hash, ix);
         if (DK_IS_UNICODE(mp->ma_keys)) {
             PyDictUnicodeEntry *ep = &DK_UNICODE_ENTRIES(mp->ma_keys)[ix];
             old_key = ep->me_key;
@@ -5176,7 +5261,7 @@ dict_popitem_impl(PyDictObject *self)
 {
     assert(can_modify_dict(self));
 
-    Py_ssize_t i, j;
+    Py_ssize_t i;
     PyObject *res;
 
     /* Allocate the result tuple before checking the size.  Believe it
@@ -5240,10 +5325,7 @@ dict_popitem_impl(PyDictObject *self)
         STORE_VALUE(&ep0[i], NULL);
     }
 
-    j = lookdict_index(self->ma_keys, hash, i);
-    assert(j >= 0);
-    assert(dictkeys_get_index(self->ma_keys, j) == i);
-    dictkeys_set_index(self->ma_keys, j, DKIX_DUMMY);
+    remove_index(self->ma_keys, hash, i);
 
     PyTuple_SET_ITEM(res, 0, key);
     PyTuple_SET_ITEM(res, 1, value);
