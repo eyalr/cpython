@@ -488,12 +488,12 @@ tracemalloc_create_traces_table(void)
 }
 
 
-/* Default-domain trace table. A NULL trace marks an empty slot so every
+/* Default-domain trace table. A NULL traceback marks an empty slot so every
    uintptr_t, including zero, is a valid key. All access is under tables_lock
    except initialization and finalization. */
 typedef struct {
     uintptr_t address;
-    trace_t *trace;
+    trace_t trace;
 } address_entry_t;
 
 typedef struct tracemalloc_address_table {
@@ -521,7 +521,7 @@ address_table_find(const address_table_t *table, uintptr_t address)
     size_t mask = table->capacity - 1;
     size_t index = address_hash(address) & mask;
     address_entry_t *entry = &table->entries[index];
-    while (entry->trace != NULL && entry->address != address) {
+    while (entry->trace.traceback != NULL && entry->address != address) {
         index = (index + 1) & mask;
         entry = &table->entries[index];
     }
@@ -542,7 +542,7 @@ address_table_resize(address_table_t *table, size_t capacity)
     address_table_t new_table = {entries, capacity, table->used};
     for (size_t i = 0; i < table->capacity; i++) {
         const address_entry_t *old = &table->entries[i];
-        if (old->trace != NULL) {
+        if (old->trace.traceback != NULL) {
             *address_table_find(&new_table, old->address) = *old;
         }
     }
@@ -557,7 +557,8 @@ address_table_get(const address_table_t *table, uintptr_t address)
     if (table->capacity == 0) {
         return NULL;
     }
-    return address_table_find(table, address)->trace;
+    address_entry_t *entry = address_table_find(table, address);
+    return entry->trace.traceback != NULL ? &entry->trace : NULL;
 }
 
 static trace_t *
@@ -569,8 +570,8 @@ address_table_get_or_insert(address_table_t *table, uintptr_t address)
         return NULL;
     }
     address_entry_t *entry = address_table_find(table, address);
-    if (entry->trace != NULL) {
-        return entry->trace;
+    if (entry->trace.traceback != NULL) {
+        return &entry->trace;
     }
 
     // Grow at 75% occupancy, keeping at least one slot empty for lookups.
@@ -580,15 +581,11 @@ address_table_get_or_insert(address_table_t *table, uintptr_t address)
         }
         entry = address_table_find(table, address);
     }
-    trace_t *trace = raw_malloc(sizeof(*trace));
-    if (trace == NULL) {
-        return NULL;
-    }
-    trace->size = 0;
     entry->address = address;
-    entry->trace = trace;
+    entry->trace.size = 0;
     table->used++;
-    return trace;
+    // The caller sets the traceback before releasing tables_lock.
+    return &entry->trace;
 }
 
 static size_t
@@ -598,17 +595,17 @@ address_table_remove(address_table_t *table, uintptr_t address)
         return 0;
     }
     address_entry_t *entry = address_table_find(table, address);
-    if (entry->trace == NULL) {
+    if (entry->trace.traceback == NULL) {
         return 0;
     }
-    size_t size = entry->trace->size;
-    raw_free(entry->trace);
+    size_t size = entry->trace.size;
 
     // Move entries whose probe sequence crosses the hole. This keeps lookups
     // correct through the old cluster without tombstones after repeated reuse.
     size_t mask = table->capacity - 1;
     size_t hole = (size_t)(entry - table->entries);
-    for (size_t i = (hole + 1) & mask; table->entries[i].trace != NULL;
+    for (size_t i = (hole + 1) & mask;
+         table->entries[i].trace.traceback != NULL;
          i = (i + 1) & mask)
     {
         size_t home = address_hash(table->entries[i].address) & mask;
@@ -617,7 +614,7 @@ address_table_remove(address_table_t *table, uintptr_t address)
             hole = i;
         }
     }
-    table->entries[hole].trace = NULL;
+    table->entries[hole].trace.traceback = NULL;
     table->used--;
 
     if (table->capacity > ADDRESS_TABLE_MIN_SIZE &&
@@ -632,12 +629,6 @@ address_table_remove(address_table_t *table, uintptr_t address)
 static void
 address_table_clear(address_table_t *table)
 {
-    for (size_t i = 0; i < table->capacity; i++) {
-        trace_t *trace = table->entries[i].trace;
-        if (trace != NULL) {
-            raw_free(trace);
-        }
-    }
     free(table->entries);
     *table = (address_table_t){0};
 }
@@ -645,8 +636,7 @@ address_table_clear(address_table_t *table)
 static size_t
 address_table_size(const address_table_t *table)
 {
-    return sizeof(*table) + table->capacity * sizeof(address_entry_t)
-        + table->used * sizeof(trace_t);
+    return sizeof(*table) + table->capacity * sizeof(address_entry_t);
 }
 
 
@@ -1317,9 +1307,9 @@ tracemalloc_copy_default_traces(const address_table_t *table)
     }
     for (size_t i = 0; i < table->capacity; i++) {
         const address_entry_t *entry = &table->entries[i];
-        if (entry->trace != NULL &&
+        if (entry->trace.traceback != NULL &&
             tracemalloc_copy_trace(NULL, TO_PTR(entry->address),
-                                   entry->trace, copy) < 0)
+                                   &entry->trace, copy) < 0)
         {
             _Py_hashtable_destroy(copy);
             return NULL;
