@@ -1207,6 +1207,34 @@ compare_unicode_unicode(PyDictObject *mp, PyDictKeysObject *dk,
     return 0;
 }
 
+#if !defined(Py_GIL_DISABLED) && defined(_Py_thread_local)
+/* Only numeric hints. The entry may now belong to a different key or table.
+   Check the current table before taking any reference. */
+static inline Py_ssize_t
+check_unicode_hint(PyDictKeysObject *dk, PyObject *key, Py_hash_t hash,
+                   Py_ssize_t ix)
+{
+    if ((size_t)ix < (size_t)dk->dk_nentries) {
+        PyObject *stored = DK_UNICODE_ENTRIES(dk)[ix].me_key;
+        if (stored != NULL &&
+            (stored == key ||
+             (unicode_get_hash(stored) == hash && unicode_eq(stored, key)))) {
+            return ix;
+        }
+    }
+    return DKIX_EMPTY;
+}
+
+static _Py_thread_local struct {
+    Py_hash_t hash;
+    Py_ssize_t index;
+} last_read;
+
+#define HINT_COUNT 1024
+static _Py_thread_local uint32_t read_hints[HINT_COUNT];
+static _Py_thread_local unsigned cold_reads;
+#endif
+
 static Py_ssize_t _Py_HOT_FUNCTION
 unicodekeys_lookup_unicode(PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
 {
@@ -2068,6 +2096,18 @@ insertdict(PyDictObject *mp,
         // No space in shared keys. Go to insert_combined_dict() below.
     }
     else {
+#if !defined(Py_GIL_DISABLED) && defined(_Py_thread_local)
+        if (last_read.hash == hash && mp->ma_used >= 4096 &&
+            mp->ma_keys->dk_kind == DICT_KEYS_UNICODE && PyUnicode_CheckExact(key)) {
+            ix = check_unicode_hint(mp->ma_keys, key, hash, last_read.index);
+            if (ix >= 0) {
+                old_value = DK_UNICODE_ENTRIES(mp->ma_keys)[ix].me_value;
+                replace_value(mp, key, ix, old_value, value);
+                Py_DECREF(key);
+                return 0;
+            }
+        }
+#endif
         ix = _Py_dict_lookup(mp, key, hash, &old_value);
         if (ix == DKIX_ERROR)
             goto Fail;
@@ -4969,6 +5009,41 @@ dict_get_impl(PyDictObject *self, PyObject *key, PyObject *default_value)
         dict_unhashable_type((PyObject*)self, key);
         return NULL;
     }
+#if !defined(Py_GIL_DISABLED) && defined(_Py_thread_local)
+    if (self->ma_used >= 4096 && self->ma_keys->dk_kind == DICT_KEYS_UNICODE &&
+        PyUnicode_CheckExact(key)) {
+        PyDictKeysObject *dk = self->ma_keys;
+        if (cold_reads >= 32) {
+            if (++cold_reads == 160) {
+                cold_reads = 0;
+            }
+            goto ordinary;
+        }
+        uint32_t *slot = &read_hints[(Py_uhash_t)hash & (HINT_COUNT - 1)];
+        uint32_t tag = (uint32_t)((Py_uhash_t)hash >> 12) & 0xfff00000U;
+        uint32_t hint = *slot;
+        if ((hint & 0xfff00000U) == tag) {
+            ix = check_unicode_hint(dk, key, hash, hint & 0xfffffU);
+            if (ix >= 0) {
+                cold_reads = 0;
+                goto found;
+            }
+        }
+        cold_reads++;
+        ix = unicodekeys_lookup_unicode(dk, key, hash);
+        if (ix < 0) {
+            return Py_NewRef(default_value);
+        }
+        if (ix <= 0xfffff) {
+            *slot = tag | (uint32_t)ix;
+        }
+found:
+        last_read.hash = hash;
+        last_read.index = ix;
+        return Py_NewRef(DK_UNICODE_ENTRIES(dk)[ix].me_value);
+    }
+ordinary:
+#endif
     ix = _Py_dict_lookup_threadsafe(self, key, hash, &val);
     if (ix == DKIX_ERROR)
         return NULL;
