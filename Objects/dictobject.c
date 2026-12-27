@@ -119,6 +119,7 @@ As a consequence of this, split keys have a maximum size of 16.
 #define PyDict_MINSIZE 8
 
 #include "Python.h"
+#include "pycore_list.h"         // _PyList_ITEMS()
 #include "pycore_bitutils.h"      // _Py_bit_length
 #include "pycore_call.h"          // _PyObject_CallNoArgs()
 #include "pycore_ceval.h"         // _PyEval_GetBuiltin()
@@ -2484,6 +2485,78 @@ _PyDict_NewPresized(Py_ssize_t minused)
     return dict_new_presized(minused, false);
 }
 
+#ifndef Py_GIL_DISABLED
+enum { DICT_SMALL_ITEMS = USABLE_FRACTION(16) };
+
+/* Build a private, one-byte-index table with one probe per supplied key.
+ * Callers have checked the keys' exact types. No Python callbacks occur
+ * until the staged entries own their references. */
+static PyObject *
+dict_from_small_unicode_keys(PyObject *const *keys, Py_ssize_t length,
+                             PyObject *value)
+{
+    assert(length > 0 && length <= DICT_SMALL_ITEMS);
+    int log2_size = length <= USABLE_FRACTION(8) ? 3 : 4;
+    size_t size = (size_t)1 << log2_size;
+    size_t mask = size - 1;
+    int8_t indices[16];
+    PyObject *entries[DICT_SMALL_ITEMS];
+    memset(indices, 0xff, sizeof(indices));
+    Py_ssize_t used = 0;
+
+    for (Py_ssize_t i = 0; i < length; i++) {
+        PyObject *key = keys[i];
+        Py_hash_t hash = _PyObject_HashDictKey(key);
+        if (hash == -1) {
+            return NULL;
+        }
+        size_t slot = (size_t)hash & mask;
+        size_t perturb = hash;
+        int index;
+        while ((index = indices[slot]) != DKIX_EMPTY) {
+            PyObject *existing = entries[index];
+            if (existing == key ||
+                (unicode_get_hash(existing) == hash && unicode_eq(existing, key)))
+            {
+                break;
+            }
+            perturb >>= PERTURB_SHIFT;
+            slot = mask & (slot * 5 + perturb + 1);
+        }
+        if (index == DKIX_EMPTY) {
+            index = (int)used++;
+            indices[slot] = (int8_t)index;
+            entries[index] = key;
+        }
+    }
+
+    // fromkeys() normally grows past eight buckets only on the sixth key.
+    if (size == 16 && used <= USABLE_FRACTION(8)) {
+        return NULL;
+    }
+    for (Py_ssize_t i = 0; i < used; i++) {
+        Py_INCREF(entries[i]);
+    }
+    PyDictKeysObject *dk = new_keys_object(log2_size, true);
+    if (dk == NULL) {
+        for (Py_ssize_t i = 0; i < used; i++) {
+            Py_DECREF(entries[i]);
+        }
+        return NULL;
+    }
+    memcpy(dk->dk_indices, indices, size);
+    PyDictUnicodeEntry *dest = DK_UNICODE_ENTRIES(dk);
+    for (Py_ssize_t i = 0; i < used; i++) {
+        dest[i].me_key = entries[i];
+        dest[i].me_value = Py_NewRef(value);
+    }
+    dk->dk_nentries = used;
+    dk->dk_usable -= used;
+    return new_dict(dk, NULL, used, 0);
+}
+#endif
+
+
 PyObject *
 _PyDict_FromItems(PyObject *const *keys, Py_ssize_t keys_offset,
                   PyObject *const *values, Py_ssize_t values_offset,
@@ -3660,6 +3733,29 @@ dict_set_fromkeys(PyDictObject *mp, PyObject *iterable, PyObject *value)
 PyObject *
 _PyDict_FromKeys(PyObject *cls, PyObject *iterable, PyObject *value)
 {
+#ifndef Py_GIL_DISABLED
+    if (cls == (PyObject *)&PyDict_Type &&
+        (PyTuple_CheckExact(iterable) || PyList_CheckExact(iterable)))
+    {
+        bool tuple = PyTuple_CheckExact(iterable);
+        Py_ssize_t length = tuple ? PyTuple_GET_SIZE(iterable)
+                                  : PyList_GET_SIZE(iterable);
+        if (length > 0 && length <= DICT_SMALL_ITEMS) {
+            PyObject *const *keys = tuple ? _PyTuple_ITEMS(iterable)
+                                        : _PyList_ITEMS(iterable);
+            Py_ssize_t i = 0;
+            while (i < length && PyUnicode_CheckExact(keys[i])) {
+                i++;
+            }
+            if (i == length) {
+                PyObject *small = dict_from_small_unicode_keys(keys, length, value);
+                if (small != NULL || PyErr_Occurred()) {
+                    return small;
+                }
+            }
+        }
+    }
+#endif
     PyObject *it = NULL;       /* iter(iterable) */
     PyObject *d;
     int need_copy = 0;
