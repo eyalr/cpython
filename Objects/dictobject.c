@@ -2168,6 +2168,12 @@ build_indices_unicode(PyDictKeysObject *keys, PyDictUnicodeEntry *ep, Py_ssize_t
 {
     size_t mask = DK_MASK(keys);
     for (Py_ssize_t ix = 0; ix != n; ix++, ep++) {
+#if _Py__has_builtin(__builtin_prefetch)
+        // The cached hash lives in the string, away from the entry array.
+        if (ix < n - 16) {
+            __builtin_prefetch(&_PyASCIIObject_CAST(ep[16].me_key)->hash);
+        }
+#endif
         Py_hash_t hash = unicode_get_hash(ep->me_key);
         assert(hash != -1);
         size_t i = hash & mask;
