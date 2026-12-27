@@ -1941,6 +1941,15 @@ SRE(search)(SRE_STATE* state, PatternObject *compiled)
 #endif
         while (ptr < end) {
             SRE_CHAR c = (SRE_CHAR) prefix[0];
+#if SIZEOF_SRE_CHAR == 1
+            /* Avoid a library call when the next candidate is close. */
+            if (end - ptr > 16 && *ptr != c && ptr[1] != c) {
+                ptr = memchr(ptr + 2, c, end - ptr - 2);
+                if (ptr == NULL) {
+                    return 0;
+                }
+            }
+#endif
             while (*ptr++ != c) {
                 if (ptr >= end)
                     return 0;
