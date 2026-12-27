@@ -522,9 +522,25 @@ dictkeys_decref(PyDictKeysObject *dk, bool use_qsbr)
     }
 }
 
+/* A 32-bit index for a table with at most 2**24 slots has room for
+   seven hash bits below the sign bit. Negative sentinels stay intact.
+   Only exact-string combined tables use this fast reject. */
+#if SIZEOF_VOID_P > 4 && !defined(Py_GIL_DISABLED)
+#  define USE_INDEX_TAGS
+#  define INDEX_MASK 0x00ffffff
+#  define INDEX_TAG(hash) ((uint32_t)((uint64_t)(hash) >> 57) << 24)
+
+static inline bool
+uses_index_tags(const PyDictKeysObject *keys)
+{
+    return (unsigned)DK_LOG_SIZE(keys) - 16U <= 8U &&
+           keys->dk_kind == DICT_KEYS_UNICODE;
+}
+#endif
+
 /* lookup indices.  returns DKIX_EMPTY, DKIX_DUMMY, or ix >=0 */
 static inline Py_ssize_t
-dictkeys_get_index(const PyDictKeysObject *keys, Py_ssize_t i)
+dictkeys_get_raw_index(const PyDictKeysObject *keys, Py_ssize_t i)
 {
     int log2size = DK_LOG_SIZE(keys);
     Py_ssize_t ix;
@@ -547,9 +563,24 @@ dictkeys_get_index(const PyDictKeysObject *keys, Py_ssize_t i)
     return ix;
 }
 
+/* Read an entry number when comparing or removing a known entry.
+   Empty-slot tests need only the sign and sentinel values. */
+static inline Py_ssize_t
+dictkeys_get_index(const PyDictKeysObject *keys, Py_ssize_t i)
+{
+    Py_ssize_t ix = dictkeys_get_raw_index(keys, i);
+#ifdef USE_INDEX_TAGS
+    if (ix >= 0 && uses_index_tags(keys)) {
+        ix &= INDEX_MASK;
+    }
+#endif
+    return ix;
+}
+
 /* write to indices. */
 static inline void
-dictkeys_set_index(PyDictKeysObject *keys, Py_ssize_t i, Py_ssize_t ix)
+set_index_with_hash(PyDictKeysObject *keys, Py_ssize_t i, Py_ssize_t ix,
+                    Py_hash_t hash)
 {
     int log2size = DK_LOG_SIZE(keys);
 
@@ -570,11 +601,23 @@ dictkeys_set_index(PyDictKeysObject *keys, Py_ssize_t i, Py_ssize_t ix)
     }
 #endif
     else {
+#ifdef USE_INDEX_TAGS
+        if (ix >= 0 && uses_index_tags(keys)) {
+            assert(ix <= INDEX_MASK);
+            ix |= INDEX_TAG(hash);
+        }
+#endif
         assert(ix <= 0x7fffffff);
         STORE_INDEX(keys, 32, i, ix);
     }
 }
 
+
+static inline void
+dictkeys_set_index(PyDictKeysObject *keys, Py_ssize_t i, Py_ssize_t ix)
+{
+    set_index_with_hash(keys, i, ix, 0);
+}
 
 /* USABLE_FRACTION is the maximum dictionary load.
  * Increasing this ratio makes dictionaries more dense resulting in more
@@ -1113,6 +1156,10 @@ lookdict_index(PyDictKeysObject *k, Py_hash_t hash, Py_ssize_t index)
     Py_UNREACHABLE();
 }
 
+static inline int
+compare_unicode_generic(PyDictObject *, PyDictKeysObject *, void *,
+                        Py_ssize_t, PyObject *, Py_hash_t);
+
 static inline Py_ALWAYS_INLINE Py_ssize_t
 do_lookup(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key, Py_hash_t hash,
           int (*check_lookup)(PyDictObject *, PyDictKeysObject *, void *, Py_ssize_t ix, PyObject *key, Py_hash_t))
@@ -1123,8 +1170,15 @@ do_lookup(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key, Py_hash_t hash,
     size_t i = (size_t)hash & mask;
     Py_ssize_t ix;
     for (;;) {
-        ix = dictkeys_get_index(dk, i);
+        ix = dictkeys_get_raw_index(dk, i);
         if (ix >= 0) {
+#ifdef USE_INDEX_TAGS
+            /* Exact strings in tagged tables use lookup_with_tag(). Only a
+               foreign key in a Unicode table can see a tag here. */
+            if (check_lookup == compare_unicode_generic) {
+                ix &= mask;
+            }
+#endif
             int cmp = check_lookup(mp, dk, ep0, ix, key, hash);
             if (cmp < 0) {
                 return cmp;
@@ -1139,8 +1193,15 @@ do_lookup(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key, Py_hash_t hash,
         i = mask & (i*5 + perturb + 1);
 
         // Manual loop unrolling
-        ix = dictkeys_get_index(dk, i);
+        ix = dictkeys_get_raw_index(dk, i);
         if (ix >= 0) {
+#ifdef USE_INDEX_TAGS
+            /* Exact strings in tagged tables use lookup_with_tag(). Only a
+               foreign key in a Unicode table can see a tag here. */
+            if (check_lookup == compare_unicode_generic) {
+                ix &= mask;
+            }
+#endif
             int cmp = check_lookup(mp, dk, ep0, ix, key, hash);
             if (cmp < 0) {
                 return cmp;
@@ -1207,9 +1268,83 @@ compare_unicode_unicode(PyDictObject *mp, PyDictKeysObject *dk,
     return 0;
 }
 
+#ifdef USE_INDEX_TAGS
+static inline Py_ssize_t
+lookup_with_tag(PyDictKeysObject *dk, PyObject *key, Py_hash_t hash)
+{
+    size_t mask = DK_MASK(dk);
+    size_t i = (size_t)hash & mask;
+    size_t perturb = hash;
+    uint32_t tag = INDEX_TAG(hash);
+    PyDictUnicodeEntry *entries = DK_UNICODE_ENTRIES(dk);
+    for (;;) {
+        int32_t word = LOAD_INDEX(dk, 32, i);
+        if (((uint32_t)word & ~INDEX_MASK) == tag) {
+            Py_ssize_t ix = word & INDEX_MASK;
+            if (compare_unicode_unicode(NULL, dk, entries, ix, key, hash)) {
+                return ix;
+            }
+        }
+        else if (word == DKIX_EMPTY) {
+            return DKIX_EMPTY;
+        }
+        perturb >>= PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & mask;
+
+        word = LOAD_INDEX(dk, 32, i);
+        if (((uint32_t)word & ~INDEX_MASK) == tag) {
+            Py_ssize_t ix = word & INDEX_MASK;
+            if (compare_unicode_unicode(NULL, dk, entries, ix, key, hash)) {
+                return ix;
+            }
+        }
+        else if (word == DKIX_EMPTY) {
+            return DKIX_EMPTY;
+        }
+        perturb >>= PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & mask;
+    }
+}
+#endif
+
+#if SIZEOF_VOID_P > 4 && !defined(Py_GIL_DISABLED)
+static inline Py_ALWAYS_INLINE Py_ssize_t
+lookup_short_indices(PyDictKeysObject *dk, PyObject *key, Py_hash_t hash)
+{
+    /* Shared keys are created at a fixed size with byte indices. */
+    static_assert(NEXT_LOG2_SHARED_KEYS_MAX_SIZE < 8);
+    assert(dk->dk_kind == DICT_KEYS_SPLIT);
+    assert(DK_LOG_SIZE(dk) == NEXT_LOG2_SHARED_KEYS_MAX_SIZE);
+    assert(dk->dk_log2_index_bytes == NEXT_LOG2_SHARED_KEYS_MAX_SIZE);
+    const size_t size = (size_t)1 << NEXT_LOG2_SHARED_KEYS_MAX_SIZE;
+    const size_t mask = size - 1;
+    void *entries = &dk->dk_indices[size];
+    size_t perturb = hash;
+    size_t i = perturb & mask;
+    for (;;) {
+        Py_ssize_t ix = LOAD_INDEX(dk, 8, i);
+        if (ix >= 0) {
+            if (compare_unicode_unicode(NULL, dk, entries, ix, key, hash)) {
+                return ix;
+            }
+        }
+        else if (ix == DKIX_EMPTY) {
+            return DKIX_EMPTY;
+        }
+        perturb >>= PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & mask;
+    }
+}
+#endif
+
 static Py_ssize_t _Py_HOT_FUNCTION
 unicodekeys_lookup_unicode(PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
 {
+#ifdef USE_INDEX_TAGS
+    if (uses_index_tags(dk)) {
+        return lookup_with_tag(dk, key, hash);
+    }
+#endif
     return do_lookup(NULL, dk, key, hash, compare_unicode_unicode);
 }
 
@@ -1288,6 +1423,8 @@ unicodekeys_lookup_split(PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
         ix = unicodekeys_lookup_unicode(dk, key, hash);
         UNLOCK_KEYS(dk);
     }
+#elif SIZEOF_VOID_P > 4
+    ix = lookup_short_indices(dk, key, hash);
 #else
     ix = unicodekeys_lookup_unicode(dk, key, hash);
 #endif
@@ -1373,7 +1510,7 @@ start:
 
     if (kind != DICT_KEYS_GENERAL) {
         if (PyUnicode_CheckExact(key)) {
-#ifdef Py_GIL_DISABLED
+#if defined(Py_GIL_DISABLED) || SIZEOF_VOID_P > 4
             if (kind == DICT_KEYS_SPLIT) {
                 ix = unicodekeys_lookup_split(dk, key, hash);
             }
@@ -1884,11 +2021,11 @@ find_empty_slot(PyDictKeysObject *keys, Py_hash_t hash)
 
     const size_t mask = DK_MASK(keys);
     size_t i = hash & mask;
-    Py_ssize_t ix = dictkeys_get_index(keys, i);
+    Py_ssize_t ix = dictkeys_get_raw_index(keys, i);
     for (size_t perturb = hash; is_unusable_slot(ix);) {
         perturb >>= PERTURB_SHIFT;
         i = (i*5 + perturb + 1) & mask;
-        ix = dictkeys_get_index(keys, i);
+        ix = dictkeys_get_raw_index(keys, i);
     }
     return i;
 }
@@ -1922,7 +2059,7 @@ insert_combined_dict(PyDictObject *mp,
     FT_ATOMIC_STORE_UINT32_RELAXED(mp->ma_keys->dk_version, 0);
 
     Py_ssize_t hashpos = find_empty_slot(mp->ma_keys, hash);
-    dictkeys_set_index(mp->ma_keys, hashpos, mp->ma_keys->dk_nentries);
+    set_index_with_hash(mp->ma_keys, hashpos, mp->ma_keys->dk_nentries, hash);
 
     if (DK_IS_UNICODE(mp->ma_keys)) {
         PyDictUnicodeEntry *ep;
@@ -2155,7 +2292,7 @@ build_indices_generic(PyDictKeysObject *keys, PyDictKeyEntry *ep, Py_ssize_t n)
     for (Py_ssize_t ix = 0; ix != n; ix++, ep++) {
         Py_hash_t hash = ep->me_hash;
         size_t i = hash & mask;
-        for (size_t perturb = hash; dictkeys_get_index(keys, i) != DKIX_EMPTY;) {
+        for (size_t perturb = hash; dictkeys_get_raw_index(keys, i) != DKIX_EMPTY;) {
             perturb >>= PERTURB_SHIFT;
             i = mask & (i*5 + perturb + 1);
         }
@@ -2171,11 +2308,11 @@ build_indices_unicode(PyDictKeysObject *keys, PyDictUnicodeEntry *ep, Py_ssize_t
         Py_hash_t hash = unicode_get_hash(ep->me_key);
         assert(hash != -1);
         size_t i = hash & mask;
-        for (size_t perturb = hash; dictkeys_get_index(keys, i) != DKIX_EMPTY;) {
+        for (size_t perturb = hash; dictkeys_get_raw_index(keys, i) != DKIX_EMPTY;) {
             perturb >>= PERTURB_SHIFT;
             i = mask & (i*5 + perturb + 1);
         }
-        dictkeys_set_index(keys, i, ix);
+        set_index_with_hash(keys, i, ix, hash);
     }
 }
 
