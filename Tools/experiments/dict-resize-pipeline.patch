@@ -1,0 +1,25 @@
+--- a/Objects/dictobject.c
++++ b/Objects/dictobject.c
+@@ -2167,7 +2167,22 @@
+ build_indices_unicode(PyDictKeysObject *keys, PyDictUnicodeEntry *ep, Py_ssize_t n)
+ {
+     size_t mask = DK_MASK(keys);
++#if _Py__has_builtin(__builtin_prefetch)
++    const unsigned int index_shift = keys->dk_log2_index_bytes - DK_LOG_SIZE(keys);
++    const Py_ssize_t hash_end = n >= 16384 ? n - 24 : 0;
++    const Py_ssize_t bucket_end = n >= 16384 ? n - 8 : 0;
++#endif
+     for (Py_ssize_t ix = 0; ix != n; ix++, ep++) {
++#if _Py__has_builtin(__builtin_prefetch)
++        /* Start the hash load before using it to prefetch the home slot. */
++        if (ix < hash_end) {
++            __builtin_prefetch(&_PyASCIIObject_CAST(ep[24].me_key)->hash, 0, 1);
++        }
++        if (ix < bucket_end) {
++            size_t home = unicode_get_hash(ep[8].me_key) & mask;
++            __builtin_prefetch(&keys->dk_indices[home << index_shift], 1, 1);
++        }
++#endif
+         Py_hash_t hash = unicode_get_hash(ep->me_key);
+         assert(hash != -1);
+         size_t i = hash & mask;
