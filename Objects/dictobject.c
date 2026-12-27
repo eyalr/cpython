@@ -2530,9 +2530,21 @@ dict_from_small_unicode_keys(PyObject *const *keys, Py_ssize_t length,
         }
     }
 
-    // fromkeys() normally grows past eight buckets only on the sixth key.
+    // fromkeys() grows past eight buckets only on the sixth distinct key.
     if (size == 16 && used <= USABLE_FRACTION(8)) {
-        return NULL;
+        log2_size = 3;
+        size = 8;
+        mask = size - 1;
+        memset(indices, 0xff, size);
+        for (Py_ssize_t i = 0; i < used; i++) {
+            size_t perturb = (size_t)unicode_get_hash(entries[i]);
+            size_t slot = perturb & mask;
+            while (indices[slot] != DKIX_EMPTY) {
+                perturb >>= PERTURB_SHIFT;
+                slot = mask & (slot * 5 + perturb + 1);
+            }
+            indices[slot] = (int8_t)i;
+        }
     }
     for (Py_ssize_t i = 0; i < used; i++) {
         Py_INCREF(entries[i]);
@@ -3748,10 +3760,7 @@ _PyDict_FromKeys(PyObject *cls, PyObject *iterable, PyObject *value)
                 i++;
             }
             if (i == length) {
-                PyObject *small = dict_from_small_unicode_keys(keys, length, value);
-                if (small != NULL || PyErr_Occurred()) {
-                    return small;
-                }
+                return dict_from_small_unicode_keys(keys, length, value);
             }
         }
     }
