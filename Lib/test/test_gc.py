@@ -97,6 +97,31 @@ class GCTests(unittest.TestCase):
         del d
         self.assertEqual(gc.collect(), 1)
 
+    @requires_gil_enabled('needs the GIL collector weakref order')
+    def test_weakref_after_resurrection_check(self):
+        # Count only the cycle which remains unreachable after finalization.
+        # A weakref with no callback remains valid if its referent revives.
+        revived = []
+
+        class Node:
+            __slots__ = ("link", "__weakref__")
+
+            def __del__(self):
+                revived.append(self)
+
+        node = Node()
+        node.link = node
+        ref = weakref.ref(node)
+        cycle = []
+        cycle.append(cycle)
+        gc.collect()
+        del node, cycle
+        self.assertEqual(gc.collect(), 1)
+        self.assertIs(ref(), revived[0])
+        revived.clear()
+        self.assertEqual(gc.collect(), 1)
+        self.assertIsNone(ref())
+
     def test_tuple(self):
         # since tuples are immutable we close the loop with a list
         l = []
