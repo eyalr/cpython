@@ -1,17 +1,18 @@
 /* Stable four-way Powersort for exact compact integers.
  *
- * This file is included by listobject.c on 64-bit x86. The ordinary list
- * sorter handles other platforms, including free-threaded builds. Replacing
- * detached pointer slots with tokens requires that no lock-free list reader
- * can still hold the old array.
+ * This file is included by listobject.c on x86-64 and AArch64.
+ * Replacing detached pointer slots with tokens requires that no lock-free
+ * list reader can still hold the old array.
  */
+#if defined(__x86_64__)
 #include <immintrin.h>
 
 #define COMPACT_AVX512 __attribute__((target("avx512f,popcnt")))
 #define COMPACT_AVX2 __attribute__((target("avx2,popcnt")))
+#endif
 
 /* Two 32-bit words packed into an unsigned 64-bit value: the transformed key
- * in the high word and the original index or encoded pointer in the low word.
+ * in the high word and the encoded value pointer in the low word.
  * Byte copies allow use of the detached pointer array as the token buffer.
  */
 typedef unsigned char CompactIntRecord[sizeof(uint64_t)];
@@ -62,6 +63,7 @@ compact_int_reverse(CompactIntRecord *first, CompactIntRecord *last)
     }
 }
 
+#if defined(__x86_64__)
 static inline COMPACT_AVX512 __m512i
 compact_int_load8(const CompactIntRecord *record)
 {
@@ -106,6 +108,7 @@ compact_int_scan4(const CompactIntRecord *records, size_t end, size_t size)
     }
     return end;
 }
+#endif
 
 static size_t
 compact_int_run(CompactIntRecord *records, size_t size, CompactIntScan scan)
@@ -210,6 +213,7 @@ compact_int_gallop(const CompactIntRecord *records, size_t length,
     return lo;
 }
 
+#if defined(__x86_64__)
 /* Eight records from each sorted run are enough to choose the first or last
  * eight of their union. Add temporary slot numbers to break key ties in
  * memory order. Reversing one input makes the selected minima or maxima
@@ -327,6 +331,9 @@ static const CompactIntKernels compact_int_avx512 = {
 static const CompactIntKernels compact_int_avx2 = {
     compact_int_merge4, compact_int_scan4
 };
+#else
+#include "list_sort_compact_int_aarch64.h"
+#endif
 
 static void
 compact_int_binary_merge(CompactIntRecord *records, size_t middle, size_t end,
@@ -368,6 +375,11 @@ compact_int_binary_merge(CompactIntRecord *records, size_t middle, size_t end,
             /* Exchange whole blocks without disturbing order within them.
                Each recursion removes more than a quarter of the original
                list, so there are at most two such levels. */
+#if defined(__clang__) && defined(__ARM_FEATURE_SVE)
+            /* Keep trip-count rounding valid for non-power-of-two SVE
+               lengths when Clang vectorizes the block exchange. */
+#pragma clang loop vectorize_width(2, fixed)
+#endif
             for (size_t i = 0; i < k; ++i) {
                 uint64_t tmp = compact_int_load(cut - k + i);
                 compact_int_store(cut - k + i, compact_int_load(cut + i));
@@ -505,18 +517,38 @@ compact_int_powersort(CompactIntRecord *records, size_t size,
     }
 }
 
-/* Returns true after the sort and, if keyed, after consuming the key
- * references. The caller owns the key array allocation either way.
+/* Other threads can still have the detached ob_item pointer. As in
+   ptr_wise_atomic_memmove(), only the owner of an unshared list can
+   assume there are no concurrent lock-free readers. */
+static inline bool
+compact_int_items_are_private(PyListObject *self)
+{
+#ifdef Py_GIL_DISABLED
+    _Py_CRITICAL_SECTION_ASSERT_OBJECT_LOCKED(self);
+    return _Py_IsOwnedByCurrentThread((PyObject *)self) &&
+           !_PyObject_GC_IS_SHARED(self);
+#else
+    return true;
+#endif
+}
+
+/* Returns true after permuting the list values. The key references, if
+ * present, remain owned by the caller.
  */
 static bool __attribute__((noinline))
-compact_int_sort(sortslice *slice, size_t size, bool reverse)
+compact_int_sort(PyListObject *self, const sortslice *slice, size_t size,
+                 bool reverse)
 {
-    if (size < 1024 || size > UINT32_MAX ||
-        !__builtin_cpu_supports("popcnt")) {
+    assert(size >= 1024);
+    if (size > UINT32_MAX || !compact_int_items_are_private(self)) {
         return false;
     }
 
     const CompactIntKernels *kernels;
+#if defined(__x86_64__)
+    if (!__builtin_cpu_supports("popcnt")) {
+        return false;
+    }
     if (__builtin_cpu_supports("avx512f")) {
         kernels = &compact_int_avx512;
     }
@@ -526,98 +558,114 @@ compact_int_sort(sortslice *slice, size_t size, bool reverse)
     else {
         return false;
     }
+#elif defined(__ARM_FEATURE_SVE)
+    kernels = &compact_int_sve;
+#else
+    kernels = &compact_int_neon;
+#endif
 
-    /* Keep the existing low-scratch path for ordered and sparsely disordered
-       inputs. Misclassifying the samples can only affect performance. */
-    unsigned rises = 0;
-    unsigned drops = 0;
+    /* Widely separated samples catch overlapping runs. Neighboring
+       samples also find disorder within otherwise ordered groups. */
+    unsigned rises = 0, drops = 0;
     uint32_t prev = compact_int_object_key(slice->keys[0]);
-    for (size_t i = 1; i <= 16; ++i) {
-        uint32_t key = compact_int_object_key(slice->keys[i * ((size - 1) / 16)]);
+    size_t step = (size - 1) / 16;
+    for (size_t i = step; i <= 16 * step; i += step) {
+        uint32_t key = compact_int_object_key(slice->keys[i]);
         rises += prev < key;
         drops += prev > key;
         prev = key;
     }
-    if (rises < 2 || drops < 2) {
-        return false;
-    }
 
-    /* On unkeyed sorts, keep the original object identity in each token.
-       The low word holds one bit selecting a window and 31 offset bits.
-       Verify every pointer lies in one of two 16 GiB windows, with an
-       offset divisible by eight. Decoding with its window base restores
-       the exact uintptr_t value. The windows may be far apart, for
-       example for static small integers and dynamically allocated longs. */
-    const uintptr_t window_mask = (UINT64_C(1) << 34) - 1;
-    uintptr_t base[2] = {0, 0};
-    bool keyed = slice->values != NULL;
-    if (!keyed) {
-        base[0] = (uintptr_t)slice->keys[0] & ~window_mask;
-        bool second = false;
-        for (size_t i = 0; i < size; ++i) {
-            uintptr_t addr = (uintptr_t)slice->keys[i];
-            uintptr_t high = addr & ~window_mask;
-            if ((addr & 7) != 0) {
+    PyObject **values = slice->values != NULL ? slice->values : slice->keys;
+    uint32_t transform = reverse ? INT32_MAX : 0;
+    if (rises < 2 || drops < 2) {
+        unsigned up = 0, down = 0;
+        for (size_t i = 0; i < 16 * step; i += step) {
+            uint32_t first = compact_int_object_key(slice->keys[i]);
+            uint32_t next = compact_int_object_key(slice->keys[i + 1]);
+            up += first < next;
+            down += first > next;
+        }
+        if (up < 2 || down < 2) {
+            /* Verify a single run without allocating. Reversing a run
+               with ties would break stability, so require strict descent. */
+            if ((rises && drops) ||
+                (slice->values != NULL && PyRefTracer_GetTracer(NULL) != NULL)) {
                 return false;
             }
-            if (high != base[0]) {
-                if (second && high != base[1]) {
+            bool backwards = reverse ? rises != 0 : drops != 0;
+            prev = compact_int_object_key(slice->keys[0]) ^ transform;
+            for (size_t i = 1; i < size; ++i) {
+                uint32_t key = compact_int_object_key(slice->keys[i]) ^ transform;
+                if ((key < prev) != backwards) {
                     return false;
                 }
-                base[1] = high;
-                second = true;
+                prev = key;
             }
+            if (backwards) {
+                reverse_slice(values, values + size);
+            }
+            return true;
         }
     }
 
-    /* Complete allocation and eligibility checks before rewriting any
-       pointer slots or releasing any key references. */
+    /* Keep the original value identity in each token, including keyed sorts.
+       One bit selects a 16 GiB window and 31 bits hold the aligned offset.
+       Verify this representation before modifying the detached list array. */
+    const uintptr_t window_mask = (UINT64_C(1) << 34) - 1;
+    uintptr_t base[2] = {(uintptr_t)values[0] & ~window_mask, 0};
+    bool second = false;
+    for (size_t i = 0; i < size; ++i) {
+        uintptr_t addr = (uintptr_t)values[i];
+        uintptr_t high = addr & ~window_mask;
+        if ((addr & 7) != 0) {
+            return false;
+        }
+        if (high != base[0]) {
+            if (second && high != base[1]) {
+                return false;
+            }
+            base[1] = high;
+            second = true;
+        }
+    }
+
     size_t capacity = (size + 3) / 4;
     CompactIntRecord *scratch = PyMem_Malloc(capacity * sizeof(*scratch));
     if (scratch == NULL) {
         return false;
     }
 
-    CompactIntRecord *records = (CompactIntRecord *)slice->keys;
-    uint32_t transform = reverse ? INT32_MAX : 0;
+    /* The allocator can be hooked. Check again before writing tokens, and
+       preserve the ordinary key destruction order for reference tracers. */
+    if (!compact_int_items_are_private(self) ||
+        (slice->values != NULL && PyRefTracer_GetTracer(NULL) != NULL)) {
+        PyMem_Free(scratch);
+        return false;
+    }
+
+    CompactIntRecord *records = (CompactIntRecord *)values;
     for (size_t i = 0; i < size; ++i) {
-        PyObject *obj = slice->keys[i];
-        uint64_t key = compact_int_object_key(obj) ^ transform;
-        uint32_t payload = (uint32_t)i;
-        if (keyed) {
-            /* Exact compact ints have no user finalizers. Keep all
-               original values referenced by the detached list array. */
-            Py_DECREF(obj);
-        }
-        else {
-            uintptr_t addr = (uintptr_t)obj;
-            uint32_t window = (addr & ~window_mask) != base[0];
-            payload = (window << 31) | ((addr & window_mask) >> 3);
-        }
+        uint64_t key = compact_int_object_key(slice->keys[i]) ^ transform;
+        uintptr_t addr = (uintptr_t)values[i];
+        uint32_t window = (addr & ~window_mask) != base[0];
+        uint32_t payload = (window << 31) | ((addr & window_mask) >> 3);
         compact_int_store(records + i, (key << 32) | payload);
     }
 
     compact_int_powersort(records, size, scratch, capacity, kernels);
-    PyMem_Free(scratch);
 
-    if (keyed) {
-        /* The original values are still in order. Replace each consumed
-           key slot by its source pointer, then install the whole result.
-           This avoids a cycle walk with random writes into both arrays. */
-        for (size_t i = 0; i < size; ++i) {
-            uint32_t index = (uint32_t)compact_int_load(records + i);
-            slice->keys[i] = slice->values[index];
-        }
-        memcpy(slice->values, slice->keys, size * sizeof(PyObject *));
+#if defined(__clang__) && defined(__ARM_FEATURE_SVE)
+    /* As for the block exchange, avoid rounding by a variable lane mask. */
+#pragma clang loop vectorize_width(2, fixed)
+#endif
+    for (size_t i = 0; i < size; ++i) {
+        uint32_t payload = (uint32_t)compact_int_load(records + i);
+        uintptr_t addr = base[payload >> 31] |
+                         ((uintptr_t)(payload & INT32_MAX) << 3);
+        values[i] = (PyObject *)addr;
     }
-    else {
-        for (size_t i = 0; i < size; ++i) {
-            uint32_t payload = (uint32_t)compact_int_load(records + i);
-            uintptr_t addr = base[payload >> 31] |
-                             ((uintptr_t)(payload & INT32_MAX) << 3);
-            slice->keys[i] = (PyObject *)addr;
-        }
-    }
+    PyMem_Free(scratch);
     return true;
 }
 

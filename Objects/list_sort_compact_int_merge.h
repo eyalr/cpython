@@ -5,22 +5,23 @@ COMPACT_MERGE_INLINE(CompactIntRecord *out,
                      const CompactIntRecord *right, size_t nr,
                      bool back)
 {
+    size_t width = COMPACT_MERGE_WIDTH;
     int step = back ? -1 : 1;
     Py_ssize_t head = back ? -1 : 0;
-    Py_ssize_t window = back ? -COMPACT_MERGE_WIDTH : 0;
-    while (nl >= COMPACT_MERGE_WIDTH && nr >= COMPACT_MERGE_WIDTH) {
+    Py_ssize_t window = back ? -(Py_ssize_t)width : 0;
+    while (nl >= width && nr >= width) {
         size_t ltake = COMPACT_MERGE_WINDOW(out + window, left + window,
                                             right + window, back);
-        size_t rtake = COMPACT_MERGE_WIDTH - ltake;
-        if (ltake == COMPACT_MERGE_WIDTH) {
+        size_t rtake = width - ltake;
+        if (ltake == width) {
             ltake = compact_int_gallop(left, nl, compact_int_key(right + head),
-                                      back, !back, COMPACT_MERGE_WIDTH);
+                                      back, !back, width);
             Py_ssize_t offset = back ? -(Py_ssize_t)ltake : 0;
             memmove(out + offset, left + offset, ltake * sizeof(*left));
         }
-        else if (rtake == COMPACT_MERGE_WIDTH) {
+        else if (rtake == width) {
             rtake = compact_int_gallop(right, nr, compact_int_key(left + head),
-                                      back, back, COMPACT_MERGE_WIDTH);
+                                      back, back, width);
             Py_ssize_t offset = back ? -(Py_ssize_t)rtake : 0;
             memmove(out + offset, right + offset, rtake * sizeof(*right));
         }

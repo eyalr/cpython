@@ -77,6 +77,33 @@ class TestList(TestCase):
         for reader in readers:
             reader.join()
 
+    def test_sort_shared_compact_ints(self):
+        # Start a non-owner reader before the owner detaches the array.
+        # A reader can observe an empty list, but every value it sees
+        # must be one of the original objects.
+        keys = [(i * 7919) % 1009 for i in range(OBJECT_COUNT)]
+        for key in (None, lambda obj: obj.v):
+            source = keys if key is None else [C(x) for x in keys]
+            items = source.copy()
+            seen = set()
+            ready = Barrier(2)
+
+            def read():
+                seen.add(id(items[0]))
+                ready.wait()
+                for _ in range(20):
+                    seen.update(map(id, items))
+
+            with threading_helper.start_threads([Thread(target=read)]):
+                ready.wait()
+                for _ in range(20):
+                    items[:] = source
+                    items.sort(key=key)
+            self.assertLessEqual(seen, set(map(id, source)))
+            order = sorted(range(len(keys)), key=lambda i: (keys[i], i))
+            self.assertEqual(list(map(id, items)),
+                             [id(source[i]) for i in order])
+
     def test_store_list_int(self):
         def copy_back_and_forth(b, l):
             b.wait()

@@ -193,6 +193,45 @@ class TestCompactIntSort(unittest.TestCase):
                     )),
                 )
 
+    def test_compact_int_single_run(self):
+        for reverse in (False, True):
+            for repeats in (1, 2):
+                for direction in (1, -1):
+                    data = [int(str(300 + i // repeats)) for i in range(4097)]
+                    data = data[::direction]
+                    expected = sorted(data, key=lambda x: (x,), reverse=reverse)
+                    for key in (None, lambda x: x + 7):
+                        actual = sorted(data, key=key, reverse=reverse)
+                        self.assertEqual(list(map(id, actual)),
+                                         list(map(id, expected)))
+
+    def test_compact_int_arbitrary_values(self):
+        # The packed pointer belongs to the value, even if the key is
+        # a temporary int and the same object occurs more than once.
+        values = [None, object(), [], {}, 1 << 90, "text"] * 1024
+        values[103] = values
+        indices = list(range(len(values)))
+        random.Random(123).shuffle(indices)
+        for reverse in (False, True):
+            keys = iter(indices)
+            actual = sorted(values, key=lambda _: next(keys) % 513,
+                            reverse=reverse)
+            order = sorted(range(len(values)),
+                           key=lambda i: (indices[i] % 513,), reverse=reverse)
+            self.assertEqual(list(map(id, actual)),
+                             [id(values[i]) for i in order])
+
+    def test_compact_int_tuple_keys(self):
+        # A compact first field does not make the entire key an int.
+        pairs = [(i % 23, -i) for i in range(2048)]
+        expected = [(key, -i) for key in range(23)
+                    for i in reversed(range(key, len(pairs), 23))]
+        for reverse in (False, True):
+            result = expected[::-1] if reverse else expected
+            self.assertEqual(sorted(pairs, reverse=reverse), result)
+            self.assertEqual(sorted(pairs, key=lambda pair: pair,
+                                    reverse=reverse), result)
+
     def test_compact_int_large_overlaps(self):
         rng = random.Random(605)
         # Invert the two halves to force more than a quarter of the
