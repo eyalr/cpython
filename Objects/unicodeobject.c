@@ -5343,6 +5343,11 @@ onError:
 }
 
 
+Py_NO_INLINE static PyObject *
+unicode_decode_utf8_nonascii(const char *s, Py_ssize_t size, Py_ssize_t pos,
+                             _Py_error_handler error_handler, const char *errors,
+                             Py_ssize_t *consumed);
+
 static PyObject *
 unicode_decode_utf8(const char *s, Py_ssize_t size,
                     _Py_error_handler error_handler, const char *errors,
@@ -5386,6 +5391,18 @@ unicode_decode_utf8(const char *s, Py_ssize_t size,
         return u;
     }
 
+    return unicode_decode_utf8_nonascii(s, size, pos, error_handler,
+                                        errors, consumed);
+}
+
+// Keep the Unicode writer and its stack frame off the ASCII fast path.
+Py_NO_INLINE static PyObject *
+unicode_decode_utf8_nonascii(const char *s, Py_ssize_t size, Py_ssize_t pos,
+                             _Py_error_handler error_handler, const char *errors,
+                             Py_ssize_t *consumed)
+{
+    const char *starts = s;
+    const char *end = s + size;
     int maxchr = 127;
     Py_ssize_t maxsize = size;
 
