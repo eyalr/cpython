@@ -134,6 +134,17 @@ class GCTests(unittest.TestCase):
         del items, mapping
         self.assertEqual(gc.collect(), 3)
 
+    def test_sparse_container_cycles(self):
+        # Check all positions in a mixed block, both sides of the scan
+        # threshold, uneven tails, and a non-None last element.
+        gc.collect()
+        for n in (63, 64, 65, 127, 128, 129):
+            for offset in (*range(8), n - 1):
+                items = [None] * n
+                items[offset] = (items,)
+                del items
+                self.assertEqual(gc.collect(0), 2, (n, offset))
+
     def test_tuple(self):
         # since tuples are immutable we close the loop with a list
         l = []

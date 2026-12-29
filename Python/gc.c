@@ -20,6 +20,11 @@
 
 #if !defined(Py_GIL_DISABLED)
 
+#if defined(__SSE2__) && SIZEOF_VOID_P == 8 && !defined(Py_STATS)
+#  include <emmintrin.h>
+#  define GC_SCAN_NONE
+#endif
+
 typedef struct _gc_runtime_state GCState;
 
 #ifdef Py_DEBUG
@@ -473,6 +478,25 @@ _PyGC_VisitFrameStack(_PyInterpreterFrame *frame, visitproc visit, void *arg)
     return 0;
 }
 
+#ifdef GC_SCAN_NONE
+/* None is never tracked. Compare complete pointers, without dereferencing
+ * them. With Py_STATS we need a visit even for an untracked object.
+ */
+static inline int
+all_none(PyObject *const *items)
+{
+    const __m128i none = _mm_set1_epi64x((intptr_t)Py_None);
+    __m128i diff = _mm_setzero_si128();
+    for (int i = 0; i < 8; i += 2) {
+        __m128i pair;
+        memcpy(&pair, items + i, sizeof(pair));
+        diff = _mm_or_si128(diff, _mm_xor_si128(pair, none));
+    }
+    __m128i equal = _mm_cmpeq_epi32(diff, _mm_setzero_si128());
+    return _mm_movemask_epi8(equal) == 0xffff;
+}
+#endif
+
 /* Inline the two GC visitors for the most common built-in containers.
  * Keep their traversal order and NULL checks in sync with tp_traverse.
  * Subclasses may have additional references and must use their slot.
@@ -484,7 +508,23 @@ gc_traverse(PyObject *op, visitproc visit, void *arg)
         PyObject **items = PyList_CheckExact(op)
             ? ((PyListObject *)op)->ob_item
             : ((PyTupleObject *)op)->ob_item;
-        for (Py_ssize_t i = Py_SIZE(op); --i >= 0; ) {
+        Py_ssize_t i = Py_SIZE(op);
+#ifdef GC_SCAN_NONE
+        // Only try block scanning after finding a full block of None at
+        // the end of a long sequence. Visit mixed blocks in normal order.
+        if (i >= 64 && items[i - 1] == Py_None && all_none(items + i - 8)) {
+            i -= 8;
+            while (i >= 8) {
+                i -= 8;
+                if (!all_none(items + i)) {
+                    for (int j = 8; --j >= 0; ) {
+                        Py_VISIT(items[i + j]);
+                    }
+                }
+            }
+        }
+#endif
+        while (--i >= 0) {
             Py_VISIT(items[i]);
         }
         return 0;
