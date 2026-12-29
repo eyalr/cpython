@@ -1288,7 +1288,21 @@ dict_unicode_eq(PyObject *stored, PyObject *key)
     }
     const char *a = (const char *)(_PyASCIIObject_CAST(stored) + 1);
     const char *b = (const char *)(_PyASCIIObject_CAST(key) + 1);
-    if (16 <= len && len <= 32) {
+    if (len < 8) {
+        if (len >= 4) {
+            return memcmp(a, b, 4) == 0 &&
+                   memcmp(a + len - 4, b + len - 4, 4) == 0;
+        }
+        if (len >= 2) {
+            return memcmp(a, b, 2) == 0 && a[len - 1] == b[len - 1];
+        }
+        return len == 0 || a[0] == b[0];
+    }
+    if (len < 16) {
+        return memcmp(a, b, 8) == 0 &&
+               memcmp(a + len - 8, b + len - 8, 8) == 0;
+    }
+    if (len <= 32) {
         __m128i first = _mm_cmpeq_epi8(
             _mm_loadu_si128((const __m128i *)a),
             _mm_loadu_si128((const __m128i *)b));
@@ -1296,14 +1310,6 @@ dict_unicode_eq(PyObject *stored, PyObject *key)
             _mm_loadu_si128((const __m128i *)(a + len - 16)),
             _mm_loadu_si128((const __m128i *)(b + len - 16)));
         return _mm_movemask_epi8(_mm_and_si128(first, last)) == 0xffff;
-    }
-    if (8 <= len && len < 16) {
-        return memcmp(a, b, 8) == 0 &&
-               memcmp(a + len - 8, b + len - 8, 8) == 0;
-    }
-    if (4 <= len && len < 8) {
-        return memcmp(a, b, 4) == 0 &&
-               memcmp(a + len - 4, b + len - 4, 4) == 0;
     }
     return memcmp(a, b, len) == 0;
 }

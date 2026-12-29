@@ -52,7 +52,7 @@ class DictTest(unittest.TestCase):
         self.assertIn(keys[-1], d)
 
     def test_lookup_equal_distinct_string_keys(self):
-        for size in (2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 20, 31, 32, 33, 129):
+        for size in (2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 20, 31, 32, 33, 129):
             for suffix in ('x', '\0', 'é', '漢', '🐍'):
                 with self.subTest(size=size, suffix=suffix):
                     key = 'a' * (size - 1) + suffix
