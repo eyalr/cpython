@@ -613,7 +613,7 @@ typedef struct {
 
 #define _MAYBE_CHECK_SIGNALS                                       \
     do {                                                           \
-        if ((0 == (++sigcount & 0xfff)) && PyErr_CheckSignals()) { \
+        if (!(++sigcount & SRE_SIGNAL_MASK) && PyErr_CheckSignals()) { \
             RETURN_ERROR(SRE_ERROR_INTERRUPTED);                   \
         }                                                          \
     } while (0)
@@ -1749,6 +1749,73 @@ exit:
 #define RESET_CAPTURE_GROUP() \
     do { state->lastmark = state->lastindex = -1; } while (0)
 
+/* Return the first occurrence of c, or end. */
+LOCAL(SRE_CHAR *)
+SRE(find_literal)(SRE_CHAR *ptr, SRE_CHAR *end, SRE_CHAR c)
+{
+#if SIZEOF_SRE_CHAR == 1 || defined(SRE_HAVE_SSE2) || defined(SRE_HAVE_NEON)
+    /* Avoid SIMD setup when candidates are close together. */
+    if (end - ptr >= 8) {
+        for (int i = 0; i < 8; i++) {
+            if (ptr[i] == c) {
+                return ptr + i;
+            }
+        }
+        ptr += 8;
+    }
+#endif
+
+#if SIZEOF_SRE_CHAR == 1
+    /* Use the platform's optimized byte search for longer runs. */
+    if (end - ptr >= 16) {
+        SRE_CHAR *candidate = memchr(ptr, c, end - ptr);
+        return candidate != NULL ? candidate : end;
+    }
+#elif defined(SRE_HAVE_SSE2) || defined(SRE_HAVE_NEON)
+    /* Compare whole code units and load only complete vectors. */
+    const int lanes = 16 / SIZEOF_SRE_CHAR;
+    if (end - ptr >= 2 * lanes) {
+#  if defined(SRE_HAVE_SSE2) && SIZEOF_SRE_CHAR == 2
+        int16_t lane;
+        memcpy(&lane, &c, sizeof(lane));
+        const __m128i needle = _mm_set1_epi16(lane);
+#  elif defined(SRE_HAVE_SSE2)
+        int32_t lane;
+        memcpy(&lane, &c, sizeof(lane));
+        const __m128i needle = _mm_set1_epi32(lane);
+#  elif SIZEOF_SRE_CHAR == 2
+        const uint16x8_t needle = vdupq_n_u16(c);
+#  else
+        const uint32x4_t needle = vdupq_n_u32(c);
+#  endif
+        do {
+#  if defined(SRE_HAVE_SSE2)
+            __m128i block;
+            memcpy(&block, ptr, sizeof(block));
+#    if SIZEOF_SRE_CHAR == 2
+            int found = _mm_movemask_epi8(_mm_cmpeq_epi16(block, needle));
+#    else
+            int found = _mm_movemask_epi8(_mm_cmpeq_epi32(block, needle));
+#    endif
+#  elif SIZEOF_SRE_CHAR == 2
+            int found = vmaxvq_u16(vceqq_u16(vld1q_u16(ptr), needle)) != 0;
+#  else
+            int found = vmaxvq_u32(vceqq_u32(vld1q_u32(ptr), needle)) != 0;
+#  endif
+            if (found) {
+                break;
+            }
+            ptr += lanes;
+        } while (end - ptr >= lanes);
+    }
+#endif
+
+    while (ptr < end && *ptr != c) {
+        ptr++;
+    }
+    return ptr;
+}
+
 LOCAL(Py_ssize_t)
 SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
 {
@@ -1814,8 +1881,9 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
         end = (SRE_CHAR *)state->end;
         state->must_advance = 0;
         while (ptr < end) {
-            while (*ptr != c) {
-                if (++ptr >= end)
+            if (*ptr != c) {
+                ptr = SRE(find_literal)(ptr + 1, end, c);
+                if (ptr == end)
                     return 0;
             }
             TRACE(("|%p|%p|SEARCH LITERAL\n", pattern, ptr));
@@ -1823,9 +1891,23 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
             state->ptr = ptr + prefix_skip;
             if (flags & SRE_INFO_LITERAL)
                 return 1; /* we got all of it */
-            status = SRE(match)(state, pattern + 2*prefix_skip, 0);
-            if (status != 0)
-                return status;
+            /* If the next opcode is a character set, reject a miss
+               without allocating a match context. Let normal dispatch
+               handle signal checks and debug fault injection. */
+            if (prefix_skip == 1 && pattern[2] == SRE_OP_IN &&
+#ifdef Py_DEBUG
+                    state->fail_after_count < 0 &&
+#endif
+                    ((state->sigcount + 1) & SRE_SIGNAL_MASK) &&
+                    (ptr + 1 == end ||
+                     !SRE(charset)(state, pattern + 4, ptr[1]))) {
+                state->sigcount++;
+            }
+            else {
+                status = SRE(match)(state, pattern + 2*prefix_skip, 0);
+                if (status != 0)
+                    return status;
+            }
             ++ptr;
             RESET_CAPTURE_GROUP();
         }
@@ -1845,13 +1927,14 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
             if ((SRE_CODE)(SRE_CHAR) prefix[i] != prefix[i])
                 return 0; /* literal can't match: doesn't fit in char width */
 #endif
+        SRE_CHAR c = (SRE_CHAR) prefix[0];
         while (ptr < end) {
-            SRE_CHAR c = (SRE_CHAR) prefix[0];
-            while (*ptr++ != c) {
-                if (ptr >= end)
+            if (*ptr != c) {
+                ptr = SRE(find_literal)(ptr + 1, end, c);
+                if (ptr == end)
                     return 0;
             }
-            if (ptr >= end)
+            if (++ptr == end)
                 return 0;
 
             i = 1;

@@ -1612,6 +1612,63 @@ class ReTests(unittest.TestCase):
         self.assertEqual(re.search(r"\s(b)", " b").group(1), "b")
         self.assertEqual(re.search(r"a\s", "a ").group(0), "a ")
 
+    def test_search_literal_scan_bounds(self):
+        cases = (
+            (b"x", b"\x00"),
+            (b"x", b"\xc1"),
+            ("x", "\xe9"),
+            ("\u0141", "A"),
+            ("\u0141", "\u8141"),
+            ("\U00010041", "A"),
+            ("\U00010041", "\U00020041"),
+        )
+        for filler, literal in cases:
+            for offset in (0, 1, 15, 16, 17, 31, 32, 33):
+                with self.subTest(literal=literal, offset=offset):
+                    index = 128 + offset
+                    text = literal + filler * (index - 1) + literal * 3
+                    pattern = re.compile(literal)
+                    self.assertIsNone(pattern.search(text, 1, index))
+                    self.assertEqual(
+                        pattern.search(text, 1, index + 1).span(),
+                        (index, index + 1),
+                    )
+                    pattern = re.compile(literal * 3)
+                    self.assertIsNone(pattern.search(text, 1, index + 2))
+                    self.assertEqual(
+                        pattern.search(text, 1, index + 3).span(),
+                        (index, index + 3),
+                    )
+
+    def test_search_literal_followed_by_charset(self):
+        for filler in ('x', 'π', '🦉', b'x'):
+            as_bytes = isinstance(filler, bytes)
+            marker = b'Z' if as_bytes else 'Z'
+            suffix = b'5!' if as_bytes else '5!'
+            pattern = re.compile(rb'Z[1-5](!)' if as_bytes else r'Z[1-5](!)')
+            for spacing in (1, 2, 4, 8, 16):
+                prefix = (marker + filler * (spacing - 1)) * 8193
+                text = prefix + marker + suffix
+                self.assertIsNone(pattern.search(text, 0, len(prefix) + 1))
+                match = pattern.search(text)
+                self.assertEqual(match.span(), (len(prefix), len(text)))
+                self.assertEqual(match.group(1), suffix[1:])
+
+    def test_search_prefix_scan_overlap(self):
+        for filler, a, b, rest, digit in (
+            (b"x", b"a", b"b", b"([7-8])", b"7"),
+            ("\u0141", "a", "\u8141", "([7-8])", "7"),
+            ("\U00010041", "a", "\U00020041", "([7-8])", "7"),
+        ):
+            with self.subTest(filler=filler):
+                prefix = a + b
+                text = filler * 129 + prefix * 3 + digit
+                pattern = re.compile(prefix * 2 + rest)
+                match = pattern.search(text)
+                self.assertEqual(match.span(), (131, 136))
+                self.assertEqual(match.group(1), digit)
+                self.assertIsNone(pattern.search(text, 0, 135))
+
     def assertMatch(self, pattern, text, match=None, span=None,
                     matcher=re.fullmatch):
         if match is None and span is None:

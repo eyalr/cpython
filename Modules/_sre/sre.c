@@ -53,6 +53,16 @@ static const char copyright[] =
 
 #include <ctype.h>                   // tolower(), toupper(), isalnum()
 
+#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC)) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#  include <emmintrin.h>
+#  define SRE_HAVE_SSE2
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#  include <arm_neon.h>
+#  define SRE_HAVE_NEON
+#endif
+
+#define SRE_SIGNAL_MASK 0xfff
 #define SRE_CODE_BITS (8 * sizeof(SRE_CODE))
 
 // On macOS, use the wide character ctype API using btowc()
