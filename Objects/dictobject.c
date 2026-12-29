@@ -1315,7 +1315,7 @@ compare_generic(PyDictObject *mp, PyDictKeysObject *dk,
     return 0;
 }
 
-static Py_ssize_t
+static inline Py_ALWAYS_INLINE Py_ssize_t
 dictkeys_generic_lookup(PyDictObject *mp, PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
 {
     return do_lookup(mp, dk, key, hash, NULL, compare_generic);
