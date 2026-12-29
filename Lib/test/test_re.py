@@ -1687,7 +1687,7 @@ class ReTests(unittest.TestCase):
             ("\U00010041", "\U00020041"),
         )
         for filler, literal in cases:
-            for offset in (0, 1, 15, 16, 17, 31, 32, 33):
+            for offset in (0, 1, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33):
                 with self.subTest(literal=literal, offset=offset):
                     index = 128 + offset
                     text = literal + filler * (index - 1) + literal * 3

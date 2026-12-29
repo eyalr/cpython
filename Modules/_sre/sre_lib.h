@@ -1788,25 +1788,35 @@ SRE(find_literal)(SRE_CHAR *ptr, SRE_CHAR *end, SRE_CHAR c)
 #  else
         const uint32x4_t needle = vdupq_n_u32(c);
 #  endif
+        // Test two blocks with one reduction. On a hit the scalar loop
+        // finds the first matching code unit in the original order.
         do {
 #  if defined(SRE_HAVE_SSE2)
-            __m128i block;
-            memcpy(&block, ptr, sizeof(block));
+            __m128i first, second;
+            memcpy(&first, ptr, sizeof(first));
+            memcpy(&second, ptr + lanes, sizeof(second));
 #    if SIZEOF_SRE_CHAR == 2
-            int found = _mm_movemask_epi8(_mm_cmpeq_epi16(block, needle));
+            first = _mm_cmpeq_epi16(first, needle);
+            second = _mm_cmpeq_epi16(second, needle);
 #    else
-            int found = _mm_movemask_epi8(_mm_cmpeq_epi32(block, needle));
+            first = _mm_cmpeq_epi32(first, needle);
+            second = _mm_cmpeq_epi32(second, needle);
 #    endif
+            int found = _mm_movemask_epi8(_mm_or_si128(first, second));
 #  elif SIZEOF_SRE_CHAR == 2
-            int found = vmaxvq_u16(vceqq_u16(vld1q_u16(ptr), needle)) != 0;
+            uint16x8_t first = vceqq_u16(vld1q_u16(ptr), needle);
+            uint16x8_t second = vceqq_u16(vld1q_u16(ptr + lanes), needle);
+            int found = vmaxvq_u16(vorrq_u16(first, second)) != 0;
 #  else
-            int found = vmaxvq_u32(vceqq_u32(vld1q_u32(ptr), needle)) != 0;
+            uint32x4_t first = vceqq_u32(vld1q_u32(ptr), needle);
+            uint32x4_t second = vceqq_u32(vld1q_u32(ptr + lanes), needle);
+            int found = vmaxvq_u32(vorrq_u32(first, second)) != 0;
 #  endif
             if (found) {
                 break;
             }
-            ptr += lanes;
-        } while (end - ptr >= lanes);
+            ptr += 2 * lanes;
+        } while (end - ptr >= 2 * lanes);
     }
 #endif
 
