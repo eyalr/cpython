@@ -119,6 +119,7 @@ As a consequence of this, split keys have a maximum size of 16.
 #define PyDict_MINSIZE 8
 
 #include "Python.h"
+#include "pycore_long.h"         // _PyLong_CheckExactAndCompact()
 #include "pycore_list.h"         // _PyList_ITEMS()
 #include "pycore_bitutils.h"      // _Py_bit_length
 #include "pycore_call.h"          // _PyObject_CallNoArgs()
@@ -1146,17 +1147,13 @@ lookdict_index(PyDictKeysObject *k, Py_hash_t hash, Py_ssize_t index)
 }
 
 static inline Py_ALWAYS_INLINE Py_ssize_t
-do_lookup(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key, Py_hash_t hash,
-          Py_ssize_t *slot,
-          int (*check_lookup)(PyDictObject *, PyDictKeysObject *, void *, Py_ssize_t ix, PyObject *key, Py_hash_t))
+do_lookup_from(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key,
+               Py_hash_t hash, Py_ssize_t *slot, void *ep0, size_t i, Py_ssize_t ix,
+               int (*check_lookup)(PyDictObject *, PyDictKeysObject *, void *, Py_ssize_t ix, PyObject *key, Py_hash_t))
 {
-    void *ep0 = _DK_ENTRIES(dk);
     size_t mask = DK_MASK(dk);
     size_t perturb = hash;
-    size_t i = (size_t)hash & mask;
-    Py_ssize_t ix;
     for (;;) {
-        ix = dictkeys_get_index(dk, i);
         if (ix >= 0) {
             int cmp = check_lookup(mp, dk, ep0, ix, key, hash);
             if (cmp < 0) {
@@ -1196,8 +1193,19 @@ do_lookup(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key, Py_hash_t hash,
         }
         perturb >>= PERTURB_SHIFT;
         i = mask & (i*5 + perturb + 1);
+        ix = dictkeys_get_index(dk, i);
     }
     Py_UNREACHABLE();
+}
+
+static inline Py_ALWAYS_INLINE Py_ssize_t
+do_lookup(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key, Py_hash_t hash,
+          Py_ssize_t *slot,
+          int (*check_lookup)(PyDictObject *, PyDictKeysObject *, void *, Py_ssize_t ix, PyObject *key, Py_hash_t))
+{
+    size_t i = (size_t)hash & DK_MASK(dk);
+    return do_lookup_from(mp, dk, key, hash, slot, _DK_ENTRIES(dk), i,
+                          dictkeys_get_index(dk, i), check_lookup);
 }
 
 static inline int
@@ -1330,6 +1338,26 @@ unicodekeys_lookup_unicode(PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
 }
 
 static inline int
+compare_generic_equal_hash(PyDictObject *mp, PyDictKeysObject *dk,
+                           PyDictKeyEntry *ep, PyObject *key)
+{
+    PyObject *startkey = ep->me_key;
+    Py_INCREF(startkey);
+    int cmp = PyObject_RichCompareBool(startkey, key, Py_EQ);
+    Py_DECREF(startkey);
+    if (cmp < 0) {
+        return DKIX_ERROR;
+    }
+    if (dk == mp->ma_keys && ep->me_key == startkey) {
+        return cmp;
+    }
+    else {
+        /* The dict was mutated, restart */
+        return DKIX_KEY_CHANGED;
+    }
+}
+
+static inline int
 compare_generic(PyDictObject *mp, PyDictKeysObject *dk,
                 void *ep0, Py_ssize_t ix, PyObject *key, Py_hash_t hash)
 {
@@ -1339,20 +1367,7 @@ compare_generic(PyDictObject *mp, PyDictKeysObject *dk,
         return 1;
     }
     if (ep->me_hash == hash) {
-        PyObject *startkey = ep->me_key;
-        Py_INCREF(startkey);
-        int cmp = PyObject_RichCompareBool(startkey, key, Py_EQ);
-        Py_DECREF(startkey);
-        if (cmp < 0) {
-            return DKIX_ERROR;
-        }
-        if (dk == mp->ma_keys && ep->me_key == startkey) {
-            return cmp;
-        }
-        else {
-            /* The dict was mutated, restart */
-            return DKIX_KEY_CHANGED;
-        }
+        return compare_generic_equal_hash(mp, dk, ep, key);
     }
     return 0;
 }
@@ -5761,6 +5776,69 @@ static PyMethodDef mapp_methods[] = {
     {NULL,              NULL}   /* sentinel */
 };
 
+#ifndef Py_GIL_DISABLED
+/* Equal hashes can require a callback. Keep the equality path separate
+   from identity hits and hash mismatches. */
+static Py_NO_INLINE int
+contains_equal_hash(PyDictObject *mp, PyDictKeysObject *dk,
+                    PyDictKeyEntry *ep, PyObject *key)
+{
+    PyObject *stored = ep->me_key;
+    if (_PyLong_CheckExactAndCompact(key) &&
+        _PyLong_CheckExactAndCompact(stored))
+    {
+        return _PyLong_CompactValue((PyLongObject *)key) ==
+               _PyLong_CompactValue((PyLongObject *)stored);
+    }
+    if (PyUnicode_CheckExact(key) && PyUnicode_CheckExact(stored)) {
+        return dict_unicode_eq(stored, key);
+    }
+    return compare_generic_equal_hash(mp, dk, ep, key);
+}
+
+static inline int
+compare_for_contains(PyDictObject *mp, PyDictKeysObject *dk, void *ep0,
+                     Py_ssize_t ix, PyObject *key, Py_hash_t hash)
+{
+    PyDictKeyEntry *ep = &((PyDictKeyEntry *)ep0)[ix];
+    if (ep->me_key == key) {
+        return 1;
+    }
+    return ep->me_hash == hash ? contains_equal_hash(mp, dk, ep, key) : 0;
+}
+
+static Py_NO_INLINE int
+dict_contains_after_probe(PyDictObject *mp, PyDictKeysObject *dk,
+                          PyObject *key, Py_hash_t hash, size_t i,
+                          Py_ssize_t ix)
+{
+    ix = do_lookup_from(mp, dk, key, hash, NULL, DK_ENTRIES(dk), i, ix,
+                        compare_for_contains);
+    if (ix == DKIX_KEY_CHANGED) {
+        PyObject *value;
+        ix = _Py_dict_lookup(mp, key, hash, &value);
+        return ix == DKIX_ERROR ? -1 : ix >= 0 && value != NULL;
+    }
+    return ix == DKIX_ERROR ? -1 : ix >= 0;
+}
+
+static inline int
+dict_contains_general(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key,
+                      Py_hash_t hash)
+{
+    /* Finish an identity hit or empty slot without invoking equality. */
+    size_t i = (size_t)hash & DK_MASK(dk);
+    Py_ssize_t ix = dictkeys_get_index(dk, i);
+    if (ix == DKIX_EMPTY) {
+        return 0;
+    }
+    if (ix >= 0 && DK_ENTRIES(dk)[ix].me_key == key) {
+        return 1;
+    }
+    return dict_contains_after_probe(mp, dk, key, hash, i, ix);
+}
+#endif
+
 static int
 dict_contains(PyObject *op, PyObject *key)
 {
@@ -5818,10 +5896,7 @@ _PyDict_Contains_KnownHash(PyObject *op, PyObject *key, Py_hash_t hash)
                            mp->ma_values->values[ix] != NULL);
     }
     if (dk->dk_kind == DICT_KEYS_GENERAL) {
-        ix = dictkeys_generic_lookup(mp, dk, key, hash);
-        if (ix != DKIX_KEY_CHANGED) {
-            return ix == DKIX_ERROR ? -1 : ix >= 0;
-        }
+        return dict_contains_general(mp, dk, key, hash);
     }
     ix = _Py_dict_lookup(mp, key, hash, &value);
 #endif

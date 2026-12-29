@@ -69,6 +69,51 @@ class DictTest(unittest.TestCase):
                     self.assertIs(next(iter(d)), key)
                     self.assertEqual(d[key], 2)
 
+    def test_membership_after_initial_collision(self):
+        class Key:
+            def __init__(self, value):
+                self.value = value
+
+            def __hash__(self):
+                return 42
+
+            def __eq__(self, other):
+                if self is other:
+                    raise AssertionError('identity must bypass __eq__')
+                return self.value == other.value
+
+        keys = [Key(i) for i in range(4)]
+        d = dict.fromkeys(keys)
+        self.assertIn(keys[0], d)
+        self.assertIn(Key(1), d)
+        self.assertNotIn(Key(4), d)
+        del d[keys[0]]
+        self.assertIn(keys[1], d)
+        self.assertIn(Key(3), d)
+        self.assertNotIn(Key(0), d)
+        self.assertIn(Key(3), frozendict(d))
+
+    def test_membership_mixed_builtin_keys(self):
+        # -1 and -2 have the same hash. A hash match alone is insufficient.
+        name = "key that's long enough for SIMD"
+        d = {-1: None, 123456: None, name: None, 2**100: None}
+        self.assertNotIn(-2, d)
+        self.assertIn(int('123456'), d)
+        self.assertIn(name.encode().decode(), d)
+        self.assertIn(int(str(2**100)), d)
+        self.assertIn(-1.0, d)
+
+        class Key(int):
+            __hash__ = int.__hash__
+
+            def __eq__(self, other):
+                raise RuntimeError
+
+        with self.assertRaises(RuntimeError):
+            Key(123456) in d
+        with self.assertRaises(RuntimeError):
+            123456 in {Key(123456): None}
+
     def test_membership_after_key_layout_change(self):
         class Key:
             def __hash__(self):
