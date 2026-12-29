@@ -5770,8 +5770,10 @@ _PyDict_Contains_KnownHash(PyObject *op, PyObject *key, Py_hash_t hash)
        comparisons can change the table, in which case retry through
        the full lookup below. Split tables still need the value check. */
     PyDictKeysObject *dk = mp->ma_keys;
-    if (dk->dk_kind == DICT_KEYS_UNICODE && PyUnicode_CheckExact(key)) {
-        return unicodekeys_lookup_unicode(dk, key, hash) >= 0;
+    if (dk->dk_kind != DICT_KEYS_GENERAL && PyUnicode_CheckExact(key)) {
+        ix = unicodekeys_lookup_unicode(dk, key, hash);
+        return ix >= 0 && (dk->dk_kind != DICT_KEYS_SPLIT ||
+                           mp->ma_values->values[ix] != NULL);
     }
     if (dk->dk_kind == DICT_KEYS_GENERAL) {
         ix = dictkeys_generic_lookup(mp, dk, key, hash);
