@@ -93,6 +93,9 @@ PyAPI_DATA(double) _PyLong_Frexp(PyLongObject *a, int64_t *e);
 
 extern PyObject* _PyLong_FromBytes(const char *, Py_ssize_t, int);
 
+/* Compare integer values without invoking rich comparison methods. */
+extern Py_ssize_t _PyLong_Compare(PyLongObject *a, PyLongObject *b);
+
 // _PyLong_DivmodNear.  Given integers a and b, compute the nearest
 // integer q to the exact quotient a / b, rounding to the nearest even integer
 // in the case of a tie.  Return (q, r), where r = a - q*b.  The remainder r

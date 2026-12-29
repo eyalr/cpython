@@ -530,6 +530,70 @@ class TestOptimizedCompares(unittest.TestCase):
         check_against_PyObject_RichCompareBool(self, [str(x) for
                                                       x in range(100)])
 
+    def test_latin_compare_word_prefix(self):
+        prefix = b"abcdefgh"
+        encoded = [
+            b"", b"\x00", b"\xff", prefix[:-1], prefix,
+            prefix + b"\x00", prefix + b"\xff", prefix[:-1] + b"\xff",
+            b"\x80" + prefix, b"\xff" + prefix, b"\x7f" + prefix,
+            prefix * 4, prefix * 4 + b"\x00", prefix * 4 + b"\xff",
+        ]
+        for repeats, different_samples in ((2, False), (8, False), (8, True)):
+            data = encoded * repeats
+            random.Random(533).shuffle(data)
+            if repeats == 8:
+                # Exercise both comparator choices on a long list that
+                # includes short keys and ties within an eight-byte prefix.
+                data[0] = prefix
+                data[len(data) // 2] = (
+                    b"\xff" + prefix if different_samples else prefix + b"\x00"
+                )
+            strings = [key.decode("latin-1") for key in data]
+            indices = list(range(len(strings)))
+            for reverse in (False, True):
+                with self.subTest(size=len(data), different_samples=different_samples,
+                                  reverse=reverse):
+                    expected = sorted(indices, key=data.__getitem__, reverse=reverse)
+                    actual = sorted(strings, reverse=reverse)
+                    self.assertEqual(list(map(id, actual)),
+                                     [id(strings[i]) for i in expected])
+                    self.assertEqual(
+                        sorted(indices, key=strings.__getitem__, reverse=reverse),
+                        expected,
+                    )
+
+    def test_wide_long_compare(self):
+        bound = 1 << sys.int_info.bits_per_digit
+        large = bound ** 4
+        numbers = [
+            -large - 1, -large, -bound, 1 - bound, -1, 0, 1, bound - 1,
+            bound, bound + 1, large, large + 1,
+        ]
+        values = [int(str(n)) for n in numbers * 2] + [large, large]
+        random.Random(711).shuffle(values)
+        indices = list(range(len(values)))
+
+        def compare(i, j):
+            a, b = values[i], values[j]
+            return (a > b) - (a < b)
+
+        for reverse in (False, True):
+            expected = sorted(indices, key=cmp_to_key(compare), reverse=reverse)
+            actual = sorted(values, reverse=reverse)
+            self.assertEqual(list(map(id, actual)),
+                             [id(values[i]) for i in expected])
+            self.assertEqual(
+                sorted(indices, key=values.__getitem__, reverse=reverse),
+                expected,
+            )
+
+        class IntSubclass(int):
+            def __lt__(self, other):
+                raise ValueError("int subclass comparison")
+
+        with self.assertRaisesRegex(ValueError, "int subclass comparison"):
+            sorted([large, IntSubclass(large)])
+
     def test_unsafe_long_compare(self):
         check_against_PyObject_RichCompareBool(self, [x for
                                                       x in range(100)])

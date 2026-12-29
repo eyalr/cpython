@@ -3731,8 +3731,8 @@ PyLong_AsDouble(PyObject *v)
    if a == b, return 0
    if a > b, return a positive number */
 
-static Py_ssize_t
-long_compare(PyLongObject *a, PyLongObject *b)
+Py_ssize_t
+_PyLong_Compare(PyLongObject *a, PyLongObject *b)
 {
     if (_PyLong_BothAreCompact(a, b)) {
         return _PyLong_CompactValue(a) - _PyLong_CompactValue(b);
@@ -3760,7 +3760,7 @@ long_richcompare(PyObject *self, PyObject *other, int op)
     if (self == other)
         result = 0;
     else
-        result = long_compare((PyLongObject*)self, (PyLongObject*)other);
+        result = _PyLong_Compare((PyLongObject*)self, (PyLongObject*)other);
     Py_RETURN_RICHCOMPARE(result, 0, op);
 }
 
@@ -5099,7 +5099,7 @@ long_invmod(PyLongObject *a, PyLongObject *n)
 
     Py_DECREF(c);
     Py_DECREF(n);
-    if (long_compare(a, (PyLongObject *)_PyLong_GetOne())) {
+    if (_PyLong_Compare(a, (PyLongObject *)_PyLong_GetOne())) {
         /* a != 1; we don't have an inverse. */
         Py_DECREF(a);
         Py_DECREF(b);
@@ -5931,7 +5931,7 @@ _PyLong_GCD(PyObject *aarg, PyObject *barg)
         Py_DECREF(a);
         return NULL;
     }
-    if (long_compare(a, b) < 0) {
+    if (_PyLong_Compare(a, b) < 0) {
         r = a;
         a = b;
         b = r;
@@ -6323,7 +6323,7 @@ _PyLong_DivmodNear(PyObject *a, PyObject *b)
         if (twice_rem == NULL)
             goto error;
     }
-    cmp = long_compare((PyLongObject *)twice_rem, (PyLongObject *)b);
+    cmp = _PyLong_Compare((PyLongObject *)twice_rem, (PyLongObject *)b);
     Py_DECREF(twice_rem);
 
     quo_is_odd = (quo->long_value.ob_digit[0] & 1) != 0;

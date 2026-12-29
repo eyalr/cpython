@@ -2,6 +2,7 @@
 
 #include "Python.h"
 #include "pycore_abstract.h"      // _PyIndex_Check()
+#include "pycore_bitutils.h"      // _Py_bswap64()
 #include "pycore_ceval.h"         // _PyEval_GetBuiltin()
 #include "pycore_critical_section.h"  // _Py_CRITICAL_SECTION_ASSERT_OBJECT_LOCKED()
 #include "pycore_dict.h"          // _PyDictViewObject
@@ -3099,6 +3100,54 @@ unsafe_latin_compare(PyObject *v, PyObject *w, MergeState *ms)
     return res;
 }
 
+static inline uint64_t
+latin_word_prefix(const Py_UCS1 *data)
+{
+    uint64_t word;
+    memcpy(&word, data, sizeof(word));
+    return word;
+}
+
+/* Each pair still needs a length check after the pre-sort samples. */
+static int
+unsafe_latin_prefix_compare(PyObject *v, PyObject *w, MergeState *ms)
+{
+    /* Modified from Objects/unicodeobject.c:unicode_compare, assuming: */
+    assert(Py_IS_TYPE(v, &PyUnicode_Type));
+    assert(Py_IS_TYPE(w, &PyUnicode_Type));
+    assert(PyUnicode_KIND(v) == PyUnicode_KIND(w));
+    assert(PyUnicode_KIND(v) == PyUnicode_1BYTE_KIND);
+
+    Py_ssize_t vlen = PyUnicode_GET_LENGTH(v);
+    Py_ssize_t wlen = PyUnicode_GET_LENGTH(w);
+    Py_ssize_t len = Py_MIN(vlen, wlen);
+    const Py_UCS1 *vdata = PyUnicode_1BYTE_DATA(v);
+    const Py_UCS1 *wdata = PyUnicode_1BYTE_DATA(w);
+
+    if (len >= 8) {
+        /* Compare a full prefix as an unsigned big-endian word. */
+        uint64_t a = latin_word_prefix(vdata);
+        uint64_t b = latin_word_prefix(wdata);
+        if (a != b) {
+#if PY_LITTLE_ENDIAN
+            a = _Py_bswap64(a);
+            b = _Py_bswap64(b);
+#endif
+            int res = a < b;
+            assert_compare_consistent(v, w, res);
+            return res;
+        }
+        vdata += 8;
+        wdata += 8;
+        len -= 8;
+    }
+    int order = len ? memcmp(vdata, wdata, len) : 0;
+    int res = order != 0 ? order < 0 : vlen < wlen;
+
+    assert_compare_consistent(v, w, res);
+    return res;
+}
+
 /* Bounded int compare: compare any two longs that fit in a single machine word. */
 static int
 unsafe_long_compare(PyObject *v, PyObject *w, MergeState *ms)
@@ -3120,6 +3169,17 @@ unsafe_long_compare(PyObject *v, PyObject *w, MergeState *ms)
     w0 = _PyLong_CompactValue(wl);
 
     res = v0 < w0;
+    assert_compare_consistent(v, w, res);
+    return res;
+}
+
+/* Compare exact integers when some keys are too wide for unsafe_long_compare. */
+static int
+unsafe_wide_long_compare(PyObject *v, PyObject *w, MergeState *ms)
+{
+    assert(PyLong_CheckExact(v));
+    assert(PyLong_CheckExact(w));
+    int res = v != w && _PyLong_Compare((PyLongObject *)v, (PyLongObject *)w) < 0;
     assert_compare_consistent(v, w, res);
     return res;
 }
@@ -3408,6 +3468,18 @@ list_sort_impl(PyListObject *self, PyObject *keyfunc, int reverse)
 
             if (key_type == &PyUnicode_Type && strings_are_latin) {
                 ms.key_compare = unsafe_latin_compare;
+                if (!keys_are_in_tuples && saved_ob_size >= 64) {
+                    /* Avoid the per-comparison prefix check for short keys
+                       and for lists whose sampled keys share a prefix. */
+                    PyObject *first = lo.keys[0];
+                    PyObject *middle = lo.keys[saved_ob_size / 2];
+                    if (PyUnicode_GET_LENGTH(first) >= 8 &&
+                        PyUnicode_GET_LENGTH(middle) >= 8 &&
+                        latin_word_prefix(PyUnicode_1BYTE_DATA(first)) !=
+                            latin_word_prefix(PyUnicode_1BYTE_DATA(middle))) {
+                        ms.key_compare = unsafe_latin_prefix_compare;
+                    }
+                }
             }
             else if (key_type == &PyLong_Type && ints_are_bounded) {
 #ifdef LISTSORT_COMPACT_INT
@@ -3418,6 +3490,9 @@ list_sort_impl(PyListObject *self, PyObject *keyfunc, int reverse)
                 }
 #endif
                 ms.key_compare = unsafe_long_compare;
+            }
+            else if (key_type == &PyLong_Type) {
+                ms.key_compare = unsafe_wide_long_compare;
             }
             else if (key_type == &PyFloat_Type) {
                 ms.key_compare = unsafe_float_compare;
