@@ -815,6 +815,15 @@ _PyObject_GET_WEAKREFS_LISTPTR_FROM_OFFSET(PyObject *op)
     return (PyWeakReference **)((char *)op + offset);
 }
 
+// Call a populated hash slot directly in hot loops. PyObject_Hash() also
+// handles types that still need PyType_Ready() before inheriting a slot.
+static inline Py_hash_t
+_PyObject_HashInline(PyObject *op)
+{
+    hashfunc hash = Py_TYPE(op)->tp_hash;
+    return hash != NULL ? hash(op) : PyObject_Hash(op);
+}
+
 // Fast inlined version of PyObject_Hash(). Dictionaries are very
 // likely to include string keys (class and instance attributes,
 // json, ...) so we include a fast path for strings.

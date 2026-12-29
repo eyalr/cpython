@@ -6,6 +6,7 @@
 #include "pycore_freelist.h"      // _Py_FREELIST_PUSH()
 #include "pycore_gc.h"            // _PyObject_GC_IS_TRACKED()
 #include "pycore_list.h"          // _Py_memory_repeat()
+#include "pycore_long.h"          // _PyLong_CompactHash()
 #include "pycore_modsupport.h"    // _PyArg_NoKwnames()
 #include "pycore_object.h"        // _PyObject_GC_TRACK()
 #include "pycore_pyerrors.h"      // _PyException_AddNote()
@@ -386,7 +387,14 @@ tuple_hash(PyObject *op)
 
     acc = _PyTuple_HASH_XXPRIME_5;
     for (Py_ssize_t i = 0; i < len; i++) {
-        Py_uhash_t lane = PyObject_Hash(item[i]);
+        PyObject *obj = item[i];
+        Py_uhash_t lane;
+        if (_PyLong_CheckExactAndCompact(obj)) {
+            lane = _PyLong_CompactHash((PyLongObject *)obj);
+        }
+        else {
+            lane = _PyObject_HashInline(obj);
+        }
         if (lane == (Py_uhash_t)-1) {
             if (PyErr_ExceptionMatches(PyExc_TypeError)) {
                 /* Preserve the original error while providing context for

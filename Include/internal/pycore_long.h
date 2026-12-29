@@ -340,6 +340,13 @@ _PyLong_FlipSign(PyLongObject *op)
 #define _PyLong_FALSE_TAG TAG_FROM_SIGN_AND_SIZE(0, 0)
 #define _PyLong_TRUE_TAG TAG_FROM_SIGN_AND_SIZE(1, 1)
 
+static inline Py_hash_t
+_PyLong_CompactHash(const PyLongObject *op)
+{
+    Py_hash_t value = _PyLong_CompactValue(op);
+    return value == -1 ? -2 : value;
+}
+
 static inline int
 _PyLong_CheckExactAndCompact(PyObject *op)
 {

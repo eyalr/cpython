@@ -297,6 +297,21 @@ class DictTest(unittest.TestCase):
 
         self.assertRaises(TypeError, d.__contains__)
 
+    def test_contains_tuple_subclass_hash(self):
+        calls = []
+
+        class Key(tuple):
+            def __hash__(self):
+                calls.append(self)
+                return super().__hash__()
+
+        key = Key((1, 2))
+        d = {key: 1}
+        self.assertIn(key, d)
+        self.assertIn(Key((1, 2)), d)
+        self.assertNotIn(Key((2, 1)), d)
+        self.assertEqual(calls, [(1, 2), (1, 2), (1, 2), (2, 1)])
+
     def test_len(self):
         d = {}
         self.assertEqual(len(d), 0)

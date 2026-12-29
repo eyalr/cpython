@@ -108,6 +108,16 @@ class TupleTest(seq_tests.CommonTest):
     # We expect tuples whose base components have deterministic hashes to
     # have deterministic hashes too - and, indeed, the same hashes across
     # platforms with hash codes of the same bit width.
+    def test_hash_integer_items(self):
+        class Override(int):
+            def __hash__(self):
+                return 42
+
+        for n in (0, -1, -2, 1, 2**15, 2**30, 2**70):
+            with self.subTest(n=n):
+                self.assertEqual(hash((n, -n)), hash((float(n), float(-n))))
+        self.assertEqual(hash((Override(1),)), hash((42,)))
+
     def test_hash_exact(self):
         def check_one_exact(t, e32, e64):
             got = hash(t)

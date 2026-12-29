@@ -3809,11 +3809,7 @@ long_hash(PyObject *obj)
     int sign;
 
     if (_PyLong_IsCompact(v)) {
-        x = (Py_uhash_t)_PyLong_CompactValue(v);
-        if (x == (Py_uhash_t)-1) {
-            x = (Py_uhash_t)-2;
-        }
-        return x;
+        return _PyLong_CompactHash(v);
     }
     i = _PyLong_DigitCount(v);
     sign = _PyLong_NonCompactSign(v);

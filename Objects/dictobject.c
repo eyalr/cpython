@@ -5839,10 +5839,31 @@ dict_contains_general(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key,
 }
 #endif
 
+/* Keep the tuple cache check out of the common string-key path.
+   Subclasses may override tp_hash even after caching a base tuple hash. */
+static Py_NO_INLINE Py_hash_t
+dict_contains_hash_nonunicode(PyObject *key)
+{
+    if (PyTuple_CheckExact(key)) {
+        PyTupleObject *tuple = _PyTuple_CAST(key);
+        Py_hash_t hash = FT_ATOMIC_LOAD_SSIZE_RELAXED(tuple->ob_hash);
+        if (hash != -1) {
+            return hash;
+        }
+    }
+    return _PyObject_HashInline(key);
+}
+
 static int
 dict_contains(PyObject *op, PyObject *key)
 {
-    Py_hash_t hash = _PyObject_HashDictKey(key);
+    Py_hash_t hash;
+    if (PyUnicode_CheckExact(key)) {
+        hash = _PyObject_HashDictKey(key);
+    }
+    else {
+        hash = dict_contains_hash_nonunicode(key);
+    }
     if (hash == -1) {
         dict_unhashable_type(op, key);
         return -1;
