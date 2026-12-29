@@ -1757,6 +1757,19 @@ class ReTests(unittest.TestCase):
                 self.assertEqual(match.span(), (start, len(text)))
                 self.assertEqual(match.group(1), suffix[1:])
 
+    def test_search_after_false_prefix_starts(self):
+        for a, b, digit in (("A", "B", "1"), (b"A", b"B", b"1"),
+                            ("é", "ß", "1"), (b"\xe9", b"\xdf", b"1")):
+            regex = re.compile((a + b) * 2 + digit)
+            for n in range(1, 83):
+                # A run of false starts spans both vector and block limits.
+                # The suffix has overlapping prefixes. Only the second fits.
+                text = a * n + (a + b) * 3 + digit
+                with self.subTest(a=a, n=n):
+                    self.assertIsNone(regex.search(text, 0, len(text) - 1))
+                    self.assertEqual(regex.search(text).span(), (n + 2, len(text)))
+                    self.assertEqual(regex.search(text, 1).start(), n + 2)
+
     def test_search_prefix_scan_overlap(self):
         for filler, a, b, rest, digit in (
             (b"x", b"a", b"b", b"([7-8])", b"7"),

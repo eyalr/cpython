@@ -1962,6 +1962,33 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
                 if (ptr == end)
                     return 0;
             }
+#if SIZEOF_SRE_CHAR == 1 && defined(SRE_HAVE_SSE2) && defined(__GNUC__)
+            /* After a false start, check both prefix bytes at 16 positions
+               per block. Limit this to four blocks so an isolated miss
+               returns to memchr quickly. The shifted load needs 17 bytes. */
+            if (end - ptr >= 17 && ptr[1] != (SRE_CHAR)prefix[1]) {
+                const __m128i first = _mm_set1_epi8((char)c);
+                const __m128i second = _mm_set1_epi8((char)prefix[1]);
+                int blocks = 4;
+                do {
+                    __m128i a, b;
+                    memcpy(&a, ptr, sizeof(a));
+                    memcpy(&b, ptr + 1, sizeof(b));
+                    a = _mm_cmpeq_epi8(a, first);
+                    b = _mm_cmpeq_epi8(b, second);
+                    unsigned int mask = _mm_movemask_epi8(_mm_and_si128(a, b));
+                    if (mask) {
+                        ptr += __builtin_ctz(mask);
+                        break;
+                    }
+                    ptr += 16;
+                } while (--blocks && end - ptr >= 17);
+                // Even after four misses at least one byte remains.
+                if (*ptr != c) {
+                    continue;
+                }
+            }
+#endif
             if (++ptr == end)
                 return 0;
 
