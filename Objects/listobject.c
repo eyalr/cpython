@@ -3131,6 +3131,13 @@ unsafe_tuple_compare(PyObject *v, PyObject *w, MergeState *ms)
         return PyObject_RichCompareBool(vt->ob_item[i], wt->ob_item[i], Py_LT);
 }
 
+/* Pack pointers only on lock-based 64-bit x86 builds with target dispatch. */
+#if defined(__x86_64__) && SIZEOF_VOID_P == 8 && !defined(Py_GIL_DISABLED) && \
+    _Py__has_builtin(__builtin_cpu_supports) && _Py__has_attribute(target)
+#define LISTSORT_COMPACT_INT
+#include "list_sort_compact_int.h"
+#endif
+
 /* An adaptive, stable, natural mergesort.  See listsort.txt.
  * Returns Py_None on success, NULL on error.  Even in case of error, the
  * list will be some permutation of its input state (nothing is lost or
@@ -3322,6 +3329,16 @@ list_sort_impl(PyListObject *self, PyObject *keyfunc, int reverse)
     nremaining = saved_ob_size;
     if (nremaining < 2)
         goto succeed;
+
+#ifdef LISTSORT_COMPACT_INT
+    if (nremaining >= 1024 && ms.key_compare == unsafe_long_compare &&
+        compact_int_sort(&lo, saved_ob_size, reverse)) {
+        PyMem_Free(keys);
+        keys = NULL;
+        reverse = 0;
+        goto succeed;
+    }
+#endif
 
     /* Reverse sort stability achieved by initially reversing the list,
     applying a stable forward sort, then reversing the final result. */

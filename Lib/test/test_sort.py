@@ -151,6 +151,78 @@ class TestBase(unittest.TestCase):
                 self.assertEqual(forced, native)
 #==============================================================================
 
+
+class TestCompactIntSort(unittest.TestCase):
+    def test_compact_int_order_and_identity(self):
+        rng = random.Random(918)
+        for size in (1023, 1024, 1025, 4093, 8192, 8193):
+            samples = [int(str(rng.randrange(-1024, 1025)))
+                       for _ in range(size)]
+            samples[0] = -(1 << 30) + 1
+            samples[-1] = (1 << 30) - 1
+            for reverse in (False, True):
+                with self.subTest(size=size, reverse=reverse):
+                    expected = sorted(
+                        range(size),
+                        key=lambda i: (
+                            -samples[i] if reverse else samples[i], i
+                        ),
+                    )
+                    result = sorted(samples, reverse=reverse)
+                    self.assertEqual(list(map(id, result)),
+                                     [id(samples[i]) for i in expected])
+
+    def test_compact_int_key_stability(self):
+        rng = random.Random(711)
+        data = [(rng.randrange(-128, 128), i) for i in range(8193)]
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                seen = []
+
+                def key(item):
+                    seen.append(item[1])
+                    return item[0]
+
+                result = data.copy()
+                result.sort(key=key, reverse=reverse)
+                self.assertEqual(seen, list(range(len(data))))
+                self.assertEqual(
+                    result,
+                    sorted(data, key=lambda item: (
+                        -item[0] if reverse else item[0], item[1]
+                    )),
+                )
+
+    def test_compact_int_large_overlaps(self):
+        rng = random.Random(605)
+        # Invert the two halves to force more than a quarter of the
+        # records to cross the boundary. Include ties at both cuts.
+        keys = [rng.randrange(800, 1700) for _ in range(4301)]
+        keys.extend(rng.randrange(300, 900) for _ in range(4000))
+        items = list(enumerate(keys))
+        for reverse in (False, True):
+            expected = sorted(items, key=lambda pair: (pair[1],),
+                              reverse=reverse)
+            result = sorted(items, key=lambda pair: pair[1], reverse=reverse)
+            self.assertEqual(result, expected)
+            self.assertEqual(list(map(id, sorted(keys, reverse=reverse))),
+                             [id(value) for _, value in expected])
+
+    def test_compact_int_key_mutation(self):
+        values = list(range(8192, 0, -1))
+        random.Random(951).shuffle(values)
+        original = sorted(values)
+
+        def key(item):
+            if not values:
+                values.append(None)
+            return item
+
+        with self.assertRaisesRegex(ValueError, "list modified during sort"):
+            values.sort(key=key)
+        self.assertEqual(values, original)
+
+
 class TestBugs(unittest.TestCase):
 
     def test_bug453523(self):
