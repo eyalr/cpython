@@ -91,6 +91,39 @@ class BaseBytesTest:
         self.assertRaises(IndexError, lambda: b[-sys.maxsize-2])
         self.assertRaises(IndexError, lambda: b[-10**100])
 
+    def test_character_classes_across_blocks(self):
+        for method, pattern in (
+            ('isalpha', b'AbZz'),
+            ('isalnum', b'Az09'),
+            ('isdigit', b'9026'),
+            ('isspace', b' \t\n\v\f\r'),
+        ):
+            predicate = getattr(bytes, method)
+            for length in (15, 16, 17, 31, 32, 33, 65):
+                data = (pattern * length)[:length]
+                self.assertTrue(getattr(self.type2test(data), method)())
+                for pos in (0, length // 2, length - 1):
+                    for char in (b'\0', b'\x1c', b'@', b':', b'0',
+                                 b'A', b'\xc1', b'\xff'):
+                        value = self.type2test(data[:pos] + char + data[pos+1:])
+                        self.assertEqual(getattr(value, method)(), predicate(char))
+
+    def test_case_conversion_across_blocks(self):
+        data = bytes(range(256))
+        for method in ('lower', 'upper'):
+            convert = getattr(bytes, method)
+            expected = b''.join(convert(bytes([x])) for x in data)
+            for start, end in ((0, 15), (0, 16), (1, 18), (3, 34), (0, 256)):
+                value = self.type2test(data[:end])
+                if isinstance(value, bytearray):
+                    del value[:start]
+                else:
+                    value = value[start:]
+                self.assertTypedEqual(
+                    getattr(value, method)(), self.type2test(expected[start:end])
+                )
+                self.assertEqual(value, data[start:end])
+
     def test_from_iterable(self):
         b = self.type2test(range(256))
         self.assertEqual(len(b), 256)

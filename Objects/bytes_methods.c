@@ -2,6 +2,151 @@
 #include "pycore_abstract.h"   // _PyIndex_Check()
 #include "pycore_bytes_methods.h"
 
+#if defined(_Py_ASCII_SIMD_SSE2)
+#  include <emmintrin.h>
+typedef __m128i ascii_vector;
+
+static inline ascii_vector
+ascii_splat(unsigned char byte)
+{
+    return _mm_set1_epi8((char)byte);
+}
+
+static inline ascii_vector
+ascii_load(const unsigned char *ptr)
+{
+    return _mm_loadu_si128((const __m128i *)ptr);
+}
+
+static inline void
+ascii_store(char *ptr, ascii_vector value)
+{
+    _mm_storeu_si128((__m128i *)ptr, value);
+}
+
+static inline ascii_vector
+ascii_range(ascii_vector bytes, unsigned char lo, unsigned char hi)
+{
+    /* Map lo to -128 and test the width of the range with a signed compare. */
+    ascii_vector shifted = _mm_add_epi8(bytes, ascii_splat(0x80 - lo));
+    return _mm_cmpgt_epi8(ascii_splat(0x80 + hi - lo + 1), shifted);
+}
+
+#  define ascii_and _mm_and_si128
+#  define ascii_or _mm_or_si128
+#  define ascii_xor _mm_xor_si128
+#  define ascii_eq _mm_cmpeq_epi8
+
+static inline int
+ascii_all(ascii_vector mask)
+{
+    return _mm_movemask_epi8(mask) == 0xffff;
+}
+#elif defined(_Py_ASCII_SIMD_NEON)
+#  include <arm_neon.h>
+typedef uint8x16_t ascii_vector;
+
+#  define ascii_splat vdupq_n_u8
+#  define ascii_load vld1q_u8
+#  define ascii_and vandq_u8
+#  define ascii_or vorrq_u8
+#  define ascii_xor veorq_u8
+#  define ascii_eq vceqq_u8
+
+static inline void
+ascii_store(char *ptr, ascii_vector value)
+{
+    vst1q_u8((unsigned char *)ptr, value);
+}
+
+static inline ascii_vector
+ascii_range(ascii_vector bytes, unsigned char lo, unsigned char hi)
+{
+    ascii_vector shifted = vsubq_u8(bytes, ascii_splat(lo));
+    return vcleq_u8(shifted, ascii_splat(hi - lo));
+}
+
+static inline int
+ascii_all(ascii_vector mask)
+{
+    return vminvq_u8(mask) == 0xff;
+}
+#endif
+
+#ifdef _Py_ASCII_SIMD_WIDTH
+enum ascii_class {
+    ASCII_ALPHA,
+    ASCII_ALNUM,
+    ASCII_DIGIT,
+    ASCII_BYTE_SPACE,
+    ASCII_UNICODE_SPACE,
+};
+
+static inline ascii_vector
+ascii_classify(ascii_vector bytes, enum ascii_class cls)
+{
+    if (cls == ASCII_BYTE_SPACE || cls == ASCII_UNICODE_SPACE) {
+        ascii_vector spaces = ascii_or(ascii_range(bytes, '\t', '\r'),
+                                      ascii_eq(bytes, ascii_splat(' ')));
+        if (cls == ASCII_UNICODE_SPACE) {
+            /* str.isspace() also recognizes the ASCII information separators. */
+            spaces = ascii_or(spaces, ascii_range(bytes, 0x1c, 0x1f));
+        }
+        return spaces;
+    }
+
+    ascii_vector digits = ascii_range(bytes, '0', '9');
+    if (cls == ASCII_DIGIT) {
+        return digits;
+    }
+
+    ascii_vector letters = ascii_range(ascii_or(bytes, ascii_splat(0x20)),
+                                       'a', 'z');
+    return cls == ASCII_ALPHA ? letters : ascii_or(letters, digits);
+}
+
+static inline Py_ALWAYS_INLINE PyObject *
+ascii_all_class(const unsigned char *p, Py_ssize_t len, enum ascii_class cls)
+{
+    assert(len >= _Py_ASCII_SIMD_WIDTH);
+    const unsigned char *last = p + len - _Py_ASCII_SIMD_WIDTH;
+    for (; p < last; p += _Py_ASCII_SIMD_WIDTH) {
+        if (!ascii_all(ascii_classify(ascii_load(p), cls))) {
+            Py_RETURN_FALSE;
+        }
+    }
+    /* Overlap the preceding block to check the tail without reading past len. */
+    if (ascii_all(ascii_classify(ascii_load(last), cls))) {
+        Py_RETURN_TRUE;
+    }
+    Py_RETURN_FALSE;
+}
+
+PyObject *
+_Py_ascii_isspace(const char *str, Py_ssize_t len)
+{
+    const unsigned char *p = (const unsigned char *)str;
+    if (!_Py_ascii_whitespace[*p]) {
+        Py_RETURN_FALSE;
+    }
+    return ascii_all_class(p, len, ASCII_UNICODE_SPACE);
+}
+
+static inline Py_ALWAYS_INLINE Py_ssize_t
+ascii_convert_case(char *result, const unsigned char *src, Py_ssize_t len,
+                   unsigned char lo, unsigned char hi)
+{
+    Py_ssize_t i = 0;
+    for (; len - i >= _Py_ASCII_SIMD_WIDTH; i += _Py_ASCII_SIMD_WIDTH) {
+        ascii_vector bytes = ascii_load(src + i);
+        ascii_vector change = ascii_and(ascii_range(bytes, lo, hi),
+                                        ascii_splat(0x20));
+        ascii_store(result + i, ascii_xor(bytes, change));
+    }
+    return i;
+}
+#endif
+
 PyDoc_STRVAR_shared(_Py_isspace__doc__,
 "B.isspace() -> bool\n\
 \n\
@@ -11,20 +156,19 @@ and there is at least one character in B, False otherwise.");
 PyObject*
 _Py_bytes_isspace(const char *cptr, Py_ssize_t len)
 {
-    const unsigned char *p
-        = (const unsigned char *) cptr;
-    const unsigned char *e;
-
-    /* Shortcut for single character strings */
-    if (len == 1 && Py_ISSPACE(*p))
-        Py_RETURN_TRUE;
-
-    /* Special case for empty strings */
-    if (len == 0)
+    const unsigned char *p = (const unsigned char *)cptr;
+    if (len == 0 || !Py_ISSPACE(*p)) {
         Py_RETURN_FALSE;
+    }
 
-    e = p + len;
-    for (; p < e; p++) {
+#ifdef _Py_ASCII_SIMD_WIDTH
+    if (len >= _Py_ASCII_SIMD_WIDTH) {
+        return ascii_all_class(p, len, ASCII_BYTE_SPACE);
+    }
+#endif
+
+    const unsigned char *e = p + len;
+    for (p++; p < e; p++) {
         if (!Py_ISSPACE(*p))
             Py_RETURN_FALSE;
     }
@@ -41,20 +185,19 @@ and there is at least one character in B, False otherwise.");
 PyObject*
 _Py_bytes_isalpha(const char *cptr, Py_ssize_t len)
 {
-    const unsigned char *p
-        = (const unsigned char *) cptr;
-    const unsigned char *e;
-
-    /* Shortcut for single character strings */
-    if (len == 1 && Py_ISALPHA(*p))
-        Py_RETURN_TRUE;
-
-    /* Special case for empty strings */
-    if (len == 0)
+    const unsigned char *p = (const unsigned char *)cptr;
+    if (len == 0 || !Py_ISALPHA(*p)) {
         Py_RETURN_FALSE;
+    }
 
-    e = p + len;
-    for (; p < e; p++) {
+#ifdef _Py_ASCII_SIMD_WIDTH
+    if (len >= _Py_ASCII_SIMD_WIDTH) {
+        return ascii_all_class(p, len, ASCII_ALPHA);
+    }
+#endif
+
+    const unsigned char *e = p + len;
+    for (p++; p < e; p++) {
         if (!Py_ISALPHA(*p))
             Py_RETURN_FALSE;
     }
@@ -71,20 +214,19 @@ and there is at least one character in B, False otherwise.");
 PyObject*
 _Py_bytes_isalnum(const char *cptr, Py_ssize_t len)
 {
-    const unsigned char *p
-        = (const unsigned char *) cptr;
-    const unsigned char *e;
-
-    /* Shortcut for single character strings */
-    if (len == 1 && Py_ISALNUM(*p))
-        Py_RETURN_TRUE;
-
-    /* Special case for empty strings */
-    if (len == 0)
+    const unsigned char *p = (const unsigned char *)cptr;
+    if (len == 0 || !Py_ISALNUM(*p)) {
         Py_RETURN_FALSE;
+    }
 
-    e = p + len;
-    for (; p < e; p++) {
+#ifdef _Py_ASCII_SIMD_WIDTH
+    if (len >= _Py_ASCII_SIMD_WIDTH) {
+        return ascii_all_class(p, len, ASCII_ALNUM);
+    }
+#endif
+
+    const unsigned char *e = p + len;
+    for (p++; p < e; p++) {
         if (!Py_ISALNUM(*p))
             Py_RETURN_FALSE;
     }
@@ -101,20 +243,19 @@ and there is at least one character in B, False otherwise.");
 PyObject*
 _Py_bytes_isdigit(const char *cptr, Py_ssize_t len)
 {
-    const unsigned char *p
-        = (const unsigned char *) cptr;
-    const unsigned char *e;
-
-    /* Shortcut for single character strings */
-    if (len == 1 && Py_ISDIGIT(*p))
-        Py_RETURN_TRUE;
-
-    /* Special case for empty strings */
-    if (len == 0)
+    const unsigned char *p = (const unsigned char *)cptr;
+    if (len == 0 || !Py_ISDIGIT(*p)) {
         Py_RETURN_FALSE;
+    }
 
-    e = p + len;
-    for (; p < e; p++) {
+#ifdef _Py_ASCII_SIMD_WIDTH
+    if (len >= _Py_ASCII_SIMD_WIDTH) {
+        return ascii_all_class(p, len, ASCII_DIGIT);
+    }
+#endif
+
+    const unsigned char *e = p + len;
+    for (p++; p < e; p++) {
         if (!Py_ISDIGIT(*p))
             Py_RETURN_FALSE;
     }
@@ -250,9 +391,11 @@ Return a copy of B with all ASCII characters converted to lowercase.");
 void
 _Py_bytes_lower(char *result, const char *cptr, Py_ssize_t len)
 {
-    Py_ssize_t i;
-
-    for (i = 0; i < len; i++) {
+    Py_ssize_t i = 0;
+#ifdef _Py_ASCII_SIMD_WIDTH
+    i = ascii_convert_case(result, (const unsigned char *)cptr, len, 'A', 'Z');
+#endif
+    for (; i < len; i++) {
         result[i] = Py_TOLOWER((unsigned char) cptr[i]);
     }
 }
@@ -266,9 +409,11 @@ Return a copy of B with all ASCII characters converted to uppercase.");
 void
 _Py_bytes_upper(char *result, const char *cptr, Py_ssize_t len)
 {
-    Py_ssize_t i;
-
-    for (i = 0; i < len; i++) {
+    Py_ssize_t i = 0;
+#ifdef _Py_ASCII_SIMD_WIDTH
+    i = ascii_convert_case(result, (const unsigned char *)cptr, len, 'a', 'z');
+#endif
+    for (; i < len; i++) {
         result[i] = Py_TOUPPER((unsigned char) cptr[i]);
     }
 }

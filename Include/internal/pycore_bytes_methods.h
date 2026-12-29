@@ -6,6 +6,21 @@
 #  error "this header requires Py_BUILD_CORE define"
 #endif
 
+/* Use only instruction sets enabled for the compiler target. */
+#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC)) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#  define _Py_ASCII_SIMD_SSE2
+#  define _Py_ASCII_SIMD_WIDTH 16
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#  define _Py_ASCII_SIMD_NEON
+#  define _Py_ASCII_SIMD_WIDTH 16
+#endif
+
+#ifdef _Py_ASCII_SIMD_WIDTH
+/* Requires at least _Py_ASCII_SIMD_WIDTH bytes of ASCII data. */
+extern PyObject *_Py_ascii_isspace(const char *str, Py_ssize_t len);
+#endif
+
 /*
  * The internal implementation behind PyBytes (bytes) and PyByteArray (bytearray)
  * methods of the given names, they operate on ASCII byte strings.

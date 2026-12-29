@@ -784,6 +784,25 @@ class StrTest(string_tests.StringLikeTest,
         for ch in ['\U00010429', '\U0001044E', '\U0001F40D', '\U0001F46F']:
             self.assertFalse(ch.istitle(), '{!a} is not title'.format(ch))
 
+    def test_character_classes_across_blocks(self):
+        for method, pattern in (
+            ('isalpha', 'AbZz'),
+            ('isalnum', 'Az09'),
+            ('isdecimal', '9026'),
+            ('isdigit', '9026'),
+            ('isnumeric', '9026'),
+            ('isspace', ' \t\n\v\f\r\x1c\x1d\x1e\x1f'),
+        ):
+            predicate = getattr(str, method)
+            for length in (15, 16, 17, 31, 32, 33, 65):
+                data = (pattern * length)[:length]
+                self.assertTrue(predicate(data))
+                for pos in (0, length // 2, length - 1):
+                    for char in ('\0', '\x1c', '@', ':', '0', 'A',
+                                 'é', '²', '⅕', '٦', '\u2000', '\U00010400'):
+                        value = data[:pos] + char + data[pos+1:]
+                        self.assertEqual(predicate(value), predicate(char))
+
     def test_isspace(self):
         super().test_isspace()
         self.checkequalnofix(True, '\u2000', 'isspace')

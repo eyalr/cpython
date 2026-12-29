@@ -12503,6 +12503,12 @@ unicode_isspace_impl(PyObject *self)
     if (length == 0)
         Py_RETURN_FALSE;
 
+#ifdef _Py_ASCII_SIMD_WIDTH
+    if (length >= _Py_ASCII_SIMD_WIDTH && PyUnicode_IS_ASCII(self)) {
+        return _Py_ascii_isspace(data, length);
+    }
+#endif
+
     for (i = 0; i < length; i++) {
         const Py_UCS4 ch = PyUnicode_READ(kind, data, i);
         if (!Py_UNICODE_ISSPACE(ch))
@@ -12540,6 +12546,12 @@ unicode_isalpha_impl(PyObject *self)
     /* Special case for empty strings */
     if (length == 0)
         Py_RETURN_FALSE;
+
+#ifdef _Py_ASCII_SIMD_WIDTH
+    if (length >= _Py_ASCII_SIMD_WIDTH && PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_isalpha(data, length);
+    }
+#endif
 
     for (i = 0; i < length; i++) {
         if (!Py_UNICODE_ISALPHA(PyUnicode_READ(kind, data, i)))
@@ -12580,6 +12592,12 @@ unicode_isalnum_impl(PyObject *self)
     if (len == 0)
         Py_RETURN_FALSE;
 
+#ifdef _Py_ASCII_SIMD_WIDTH
+    if (len >= _Py_ASCII_SIMD_WIDTH && PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_isalnum(data, len);
+    }
+#endif
+
     for (i = 0; i < len; i++) {
         const Py_UCS4 ch = PyUnicode_READ(kind, data, i);
         if (!Py_UNICODE_ISALNUM(ch))
@@ -12617,6 +12635,12 @@ unicode_isdecimal_impl(PyObject *self)
     /* Special case for empty strings */
     if (length == 0)
         Py_RETURN_FALSE;
+
+#ifdef _Py_ASCII_SIMD_WIDTH
+    if (length >= _Py_ASCII_SIMD_WIDTH && PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_isdigit(data, length);
+    }
+#endif
 
     for (i = 0; i < length; i++) {
         if (!Py_UNICODE_ISDECIMAL(PyUnicode_READ(kind, data, i)))
@@ -12656,6 +12680,12 @@ unicode_isdigit_impl(PyObject *self)
     if (length == 0)
         Py_RETURN_FALSE;
 
+#ifdef _Py_ASCII_SIMD_WIDTH
+    if (length >= _Py_ASCII_SIMD_WIDTH && PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_isdigit(data, length);
+    }
+#endif
+
     for (i = 0; i < length; i++) {
         if (!Py_UNICODE_ISDIGIT(PyUnicode_READ(kind, data, i)))
             Py_RETURN_FALSE;
@@ -12692,6 +12722,12 @@ unicode_isnumeric_impl(PyObject *self)
     /* Special case for empty strings */
     if (length == 0)
         Py_RETURN_FALSE;
+
+#ifdef _Py_ASCII_SIMD_WIDTH
+    if (length >= _Py_ASCII_SIMD_WIDTH && PyUnicode_IS_ASCII(self)) {
+        return _Py_bytes_isdigit(data, length);
+    }
+#endif
 
     for (i = 0; i < length; i++) {
         if (!Py_UNICODE_ISNUMERIC(PyUnicode_READ(kind, data, i)))
