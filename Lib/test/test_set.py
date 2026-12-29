@@ -786,6 +786,15 @@ class TestFrozenSet(TestJointOps, unittest.TestCase):
             results.add(hash(self.thetype(seq)))
         self.assertEqual(len(results), 1)
 
+    def test_hash_with_deleted_entries(self):
+        for n in (8, 16, 32, 64, 128, 1024):
+            values = set(range(-n, n))
+            values.difference_update(range(-n, n, 3))
+            frozen = self.thetype(reversed(sorted(values)))
+            # Looking up a mutable set uses its table, including dummies.
+            self.assertIn(values, {frozen})
+            self.assertEqual(hash(frozen), hash(self.thetype(values)))
+
     def test_copy(self):
         dup = self.s.copy()
         self.assertEqual(id(self.s), id(dup))

@@ -1022,6 +1022,35 @@ _shuffle_bits(Py_uhash_t h)
     return ((h ^ 89869747UL) ^ (h << 16)) * 3644798167UL;
 }
 
+/* Share the same unsigned reduction across targets. The compiler can
+   vectorize the independent slots without gathering any Python objects. */
+static inline Py_ALWAYS_INLINE Py_uhash_t
+shuffle_entries(const setentry *table, Py_ssize_t size)
+{
+    Py_uhash_t hash = 0;
+    for (Py_ssize_t i = 0; i < size; i++) {
+        hash ^= _shuffle_bits(table[i].hash);
+    }
+    return hash;
+}
+
+#if defined(__x86_64__) && defined(__GNUC__) && __GNUC__ >= 11 && !defined(__clang__)
+#  define SET_VECTOR_HASH
+__attribute__((target("avx2")))
+static Py_uhash_t
+shuffle_avx2(const setentry *table, Py_ssize_t size)
+{
+    return shuffle_entries(table, size);
+}
+
+__attribute__((target("avx512f,avx512dq,prefer-vector-width=512")))
+static Py_uhash_t
+shuffle_avx512(const setentry *table, Py_ssize_t size)
+{
+    return shuffle_entries(table, size);
+}
+#endif
+
 /* Most of the constants in this hash algorithm are randomly chosen
    large primes with "interesting bit patterns" and that passed tests
    for good collision statistics on a variety of problematic datasets
@@ -1039,8 +1068,7 @@ static Py_hash_t
 frozenset_hash_impl(PyObject *self)
 {
     PySetObject *so = _PySet_CAST(self);
-    Py_uhash_t hash = 0;
-    setentry *entry;
+    Py_uhash_t hash;
 
     /* Xor-in shuffled bits from every entry's hash field because xor is
        commutative and a frozenset hash should be independent of order.
@@ -1052,8 +1080,20 @@ frozenset_hash_impl(PyObject *self)
        branches that would arise when trying to exclude null and dummy
        entries on every iteration. */
 
-    for (entry = so->table; entry <= &so->table[so->mask]; entry++)
-        hash ^= _shuffle_bits(entry->hash);
+    Py_ssize_t size = so->mask + 1;
+#ifdef SET_VECTOR_HASH
+    if (size >= 64 && __builtin_cpu_supports("avx512f")
+            && __builtin_cpu_supports("avx512dq")) {
+        hash = shuffle_avx512(so->table, size);
+    }
+    else if (size >= 64 && __builtin_cpu_supports("avx2")) {
+        hash = shuffle_avx2(so->table, size);
+    }
+    else
+#endif
+    {
+        hash = shuffle_entries(so->table, size);
+    }
 
     /* Remove the effect of an odd number of NULL entries */
     if ((so->mask + 1 - so->fill) & 1)
