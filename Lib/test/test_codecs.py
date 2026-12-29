@@ -859,6 +859,56 @@ class UTF8Test(ReadTest, unittest.TestCase):
                 self.assertEqual(codecs.utf_8_decode(prefix + partial, 'strict', False),
                                  (prefix.decode(), len(prefix)))
 
+    def test_utf8_supplementary_run(self):
+        chars = '\U00010000\U0003ffff\U00040000\U000fffff\U00100000\U0010ffff'
+        for offset in range(4):
+            text = 'a' * offset + chars * 3 + '¢☀\U0001f40f'
+            raw = text.encode()
+            self.assertEqual(raw.decode(), text)
+            self.assertEqual(codecs.utf_8_decode(memoryview(b'+' + raw)[1:],
+                                                'strict', True),
+                             (text, len(raw)))
+
+    def test_utf8_errors_in_supplementary_run(self):
+        valid = b'\xf1\x80\x80\x80'
+        cases = (
+            (b'\xf0\x8f\xbf\xbf', 1, 'invalid continuation byte'),
+            (b'\xf4\x90\x80\x80', 1, 'invalid continuation byte'),
+            (b'\xf5\x80\x80\x80', 1, 'invalid start byte'),
+            (b'\xf1\x80A\x80', 2, 'invalid continuation byte'),
+            (b'\xf1\x80\x80A', 3, 'invalid continuation byte'),
+        )
+        for lane in range(4):
+            prefix = b'a' + valid * (lane + 1)
+            for invalid, length, reason in cases:
+                with self.subTest(lane=lane, invalid=invalid):
+                    data = prefix + invalid + valid * 4
+                    decoder = codecs.getincrementaldecoder('utf-8')()
+                    for decode in (bytes.decode, decoder.decode):
+                        with self.assertRaises(UnicodeDecodeError) as exc:
+                            decode(data)
+                        self.assertEqual((exc.exception.start, exc.exception.end,
+                                          exc.exception.reason),
+                                         (len(prefix), len(prefix) + length, reason))
+
+    def test_utf8_truncated_after_supplementary_run(self):
+        char = '\U00010000'
+        prefix = char.encode() * 9
+        for length in range(1, 4):
+            partial = char.encode()[:length]
+            data = prefix + partial
+            with self.subTest(length=length):
+                self.assertEqual(codecs.utf_8_decode(data, 'strict', False),
+                                 (char * 9, len(prefix)))
+                decoder = codecs.getincrementaldecoder('utf-8')()
+                self.assertEqual(decoder.decode(data), char * 9)
+                self.assertEqual(decoder.getstate(), (partial, 0))
+                with self.assertRaises(UnicodeDecodeError) as exc:
+                    decoder.decode(b'', final=True)
+                self.assertEqual((exc.exception.start, exc.exception.end,
+                                  exc.exception.reason),
+                                 (0, length, 'unexpected end of data'))
+
     def test_partial(self):
         self.check_partial(
             "\x00\xff\u07ff\u0800\uffff\U00010000",

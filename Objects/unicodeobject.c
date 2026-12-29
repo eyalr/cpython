@@ -5343,6 +5343,45 @@ onError:
 }
 
 
+#if defined(__SSE2__) && PY_LITTLE_ENDIAN
+/* Decode a run of supplementary characters into a pre-sized UCS4 buffer.
+ * Leave partial, mixed or invalid blocks for the normal decoder. */
+static Py_NO_INLINE Py_ssize_t
+utf8_decode_supplementary(const char *s, const char *end, Py_UCS4 *dest)
+{
+    Py_UCS4 *p = dest;
+    while (end - s >= 16) {
+        /* A little-endian lane holds 11110xxx and three 10xxxxxx bytes. */
+        __m128i bytes = _mm_loadu_si128((const __m128i *)s);
+        __m128i tags = _mm_and_si128(bytes, _mm_set1_epi32(0xc0c0c0f8));
+        __m128i valid = _mm_cmpeq_epi32(tags, _mm_set1_epi32(0x808080f0));
+        if (_mm_movemask_epi8(valid) != 0xffff) {
+            break;
+        }
+        __m128i a = _mm_slli_epi32(
+            _mm_and_si128(bytes, _mm_set1_epi32(0x00000007)), 18);
+        __m128i b = _mm_slli_epi32(
+            _mm_and_si128(bytes, _mm_set1_epi32(0x00003f00)), 4);
+        __m128i c = _mm_srli_epi32(
+            _mm_and_si128(bytes, _mm_set1_epi32(0x003f0000)), 10);
+        __m128i d = _mm_srli_epi32(
+            _mm_and_si128(bytes, _mm_set1_epi32(0x3f000000)), 24);
+        __m128i value = _mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d));
+
+        /* Reject overlong encodings and values above U+10FFFF. */
+        __m128i lower = _mm_cmpgt_epi32(value, _mm_set1_epi32(0xffff));
+        __m128i upper = _mm_cmpgt_epi32(_mm_set1_epi32(0x110000), value);
+        if (_mm_movemask_epi8(_mm_and_si128(lower, upper)) != 0xffff) {
+            break;
+        }
+        _mm_storeu_si128((__m128i *)p, value);
+        p += 4;
+        s += 16;
+    }
+    return p - dest;
+}
+#endif
+
 Py_NO_INLINE static PyObject *
 unicode_decode_utf8_nonascii(const char *s, Py_ssize_t size, Py_ssize_t pos,
                              _Py_error_handler error_handler, const char *errors,
@@ -5457,6 +5496,15 @@ unicode_decode_utf8_nonascii(const char *s, Py_ssize_t size, Py_ssize_t pos,
         s += pos;
         writer.pos = pos;
     }
+
+#if defined(__SSE2__) && PY_LITTLE_ENDIAN
+    if (maxchr == 0x10ffff && end - s >= 16 && (unsigned char)*s >= 0xf0) {
+        Py_ssize_t n = utf8_decode_supplementary(
+            s, end, PyUnicode_4BYTE_DATA(u) + pos);
+        writer.pos += n;
+        s += n * 4;
+    }
+#endif
 
     if (unicode_decode_utf8_impl(&writer, starts, s, end,
                                  error_handler, errors,
