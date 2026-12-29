@@ -838,6 +838,27 @@ class UTF8Test(ReadTest, unittest.TestCase):
     ill_formed_sequence_replace = "\ufffd" * 3
     BOM = b''
 
+    def test_utf8_width_transitions(self):
+        for n in (15, 16, 17, 127, 128, 129, 4079, 4080, 4081, 8160):
+            for first in ('', 'ÿ', 'Ā', '🐏'):
+                for last in ('ß', '☀', '🧶'):
+                    text = 'k' * n + first + 'w' * (n + 1) + last
+                    raw = text.encode()
+                    self.assertEqual(raw.decode(), text)
+                    unaligned = memoryview(b'+' + raw)[1:]
+                    self.assertEqual(codecs.utf_8_decode(unaligned, 'strict', True),
+                                     (text, len(raw)))
+
+    def test_utf8_truncated_after_ascii_run(self):
+        for n in (127, 128, 129, 4096):
+            prefix = ('z' * n + 'é' + 'w' * n).encode()
+            for partial in (b'\xe2', b'\xf0\x9f', b'\xf0\x9f\x99'):
+                with self.assertRaises(UnicodeDecodeError) as exc:
+                    (prefix + partial).decode()
+                self.assertEqual(exc.exception.start, len(prefix))
+                self.assertEqual(codecs.utf_8_decode(prefix + partial, 'strict', False),
+                                 (prefix.decode(), len(prefix)))
+
     def test_partial(self):
         self.check_partial(
             "\x00\xff\u07ff\u0800\uffff\U00010000",

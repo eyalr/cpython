@@ -32,6 +32,30 @@ STRINGLIB(utf8_decode)(const char **inptr, const char *end,
         ch = (unsigned char)*s;
 
         if (ch < 0x80) {
+#if defined(__SSE2__) && STRINGLIB_SIZEOF_CHAR > 1
+            /* A run of 16 ASCII bytes always produces 16 code points,
+               even when earlier input required a wider representation. */
+            if (end - s >= 16) {
+                __m128i bytes = _mm_loadu_si128((const __m128i *)s);
+                if (!_mm_movemask_epi8(bytes)) {
+                    __m128i zero = _mm_setzero_si128();
+                    __m128i lo = _mm_unpacklo_epi8(bytes, zero);
+                    __m128i hi = _mm_unpackhi_epi8(bytes, zero);
+#if STRINGLIB_SIZEOF_CHAR == 2
+                    _mm_storeu_si128((__m128i *)p, lo);
+                    _mm_storeu_si128((__m128i *)(p + 8), hi);
+#else
+                    _mm_storeu_si128((__m128i *)p, _mm_unpacklo_epi16(lo, zero));
+                    _mm_storeu_si128((__m128i *)(p + 4), _mm_unpackhi_epi16(lo, zero));
+                    _mm_storeu_si128((__m128i *)(p + 8), _mm_unpacklo_epi16(hi, zero));
+                    _mm_storeu_si128((__m128i *)(p + 12), _mm_unpackhi_epi16(hi, zero));
+#endif
+                    s += 16;
+                    p += 16;
+                    continue;
+                }
+            }
+#endif
             /* Fast path for runs of ASCII characters. Given that common UTF-8
                input will consist of an overwhelming majority of ASCII
                characters, we try to optimize for this case by checking

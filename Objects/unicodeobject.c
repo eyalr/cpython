@@ -39,6 +39,9 @@ OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 */
 
 #include "Python.h"
+#if defined(__SSE2__)
+#  include <emmintrin.h>
+#endif
 #include "pycore_abstract.h"      // _PyIndex_Check()
 #include "pycore_bytes_methods.h" // _Py_bytes_lower()
 #include "pycore_bytesobject.h"   // _PyBytes_RepeatBuffer()
@@ -5144,6 +5147,45 @@ utf8_count_codepoints(const unsigned char *s, const unsigned char *end)
     return len;
 }
 
+#if defined(__SSE2__)
+/* For valid UTF-8 the largest lead byte determines the storage width.
+   Count non-continuation bytes during the same pass. The actual decoder
+   remains responsible for validation, including the position of errors. */
+static Py_ssize_t
+utf8_size_and_kind(const unsigned char *s, const unsigned char *end,
+                   unsigned char *largest)
+{
+    Py_ssize_t n = 0;
+    __m128i high = _mm_setzero_si128();
+    while (end - s >= 16) {
+        /* At most 255 increments per byte lane. */
+        Py_ssize_t groups = Py_MIN((end - s) / 16, 255);
+        __m128i counts = _mm_setzero_si128();
+        do {
+            __m128i bytes = _mm_loadu_si128((const __m128i *)s);
+            high = _mm_max_epu8(high, bytes);
+            /* Continuation bytes 0x80..0xbf are signed -128..-65. */
+            __m128i starts = _mm_cmpgt_epi8(bytes, _mm_set1_epi8(-65));
+            counts = _mm_sub_epi8(counts, starts);
+            s += 16;
+        } while (--groups);
+        __m128i sums = _mm_sad_epu8(counts, _mm_setzero_si128());
+        n += _mm_cvtsi128_si32(sums) + _mm_cvtsi128_si32(_mm_srli_si128(sums, 8));
+    }
+    high = _mm_max_epu8(high, _mm_srli_si128(high, 8));
+    high = _mm_max_epu8(high, _mm_srli_si128(high, 4));
+    high = _mm_max_epu8(high, _mm_srli_si128(high, 2));
+    high = _mm_max_epu8(high, _mm_srli_si128(high, 1));
+    unsigned char max = (unsigned char)_mm_cvtsi128_si32(high);
+    while (s < end) {
+        max = Py_MAX(max, *s);
+        n += scalar_utf8_start_char(*s++);
+    }
+    *largest = max;
+    return n;
+}
+#endif
+
 static Py_ssize_t
 ascii_decode(const char *start, const char *end, Py_UCS1 *dest)
 {
@@ -5354,12 +5396,17 @@ unicode_decode_utf8(const char *s, Py_ssize_t size,
     // otherwise: check the input and decide the maxchr and maxsize to reduce
     // reallocation and copy.
     if (error_handler == _Py_ERROR_STRICT && !consumed && ch >= 0xc2) {
-        // we only calculate the number of codepoints and don't determine the exact maxchr.
-        // This is because writing fast and portable SIMD code to find maxchr is difficult.
-        // If reallocation occurs for a larger maxchar, knowing the exact number of codepoints
-        // means that it is no longer necessary to allocate several times the required amount
-        // of memory.
-        maxsize = utf8_count_codepoints((const unsigned char *)s, (const unsigned char *)end);
+        /* The initial ASCII scan has already counted the prefix. */
+        const unsigned char *rest = (const unsigned char *)s + pos;
+#if defined(__SSE2__)
+        if (size - pos >= 128) {
+            maxsize = pos + utf8_size_and_kind(rest, (const unsigned char *)end, &ch);
+        }
+        else
+#endif
+        {
+            maxsize = pos + utf8_count_codepoints(rest, (const unsigned char *)end);
+        }
         if (ch < 0xc4) { // latin1
             maxchr = 0xff;
         }
@@ -5378,8 +5425,18 @@ unicode_decode_utf8(const char *s, Py_ssize_t size,
     // Use _PyUnicodeWriter after fast path is failed.
     _PyUnicodeWriter writer;
     _PyUnicodeWriter_InitWithBuffer(&writer, u);
-    if (maxchr <= 255) {
-        memcpy(PyUnicode_1BYTE_DATA(u), s, pos);
+    if (pos) {
+        if (maxchr <= 255) {
+            memcpy(PyUnicode_1BYTE_DATA(u), s, pos);
+        }
+        else if (maxchr <= 0xffff) {
+            _PyUnicode_CONVERT_BYTES(Py_UCS1, Py_UCS2, s, s + pos,
+                                     PyUnicode_2BYTE_DATA(u));
+        }
+        else {
+            _PyUnicode_CONVERT_BYTES(Py_UCS1, Py_UCS4, s, s + pos,
+                                     PyUnicode_4BYTE_DATA(u));
+        }
         s += pos;
         writer.pos = pos;
     }
