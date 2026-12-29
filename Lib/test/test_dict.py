@@ -32,6 +32,52 @@ class DictTest(unittest.TestCase):
             with self.assertRaises(TypeError):
                 {}.update(**invalid)
 
+    def test_large_string_keys_after_deletion(self):
+        # A hole in a previously full group of slots must not hide keys
+        # that overflowed the group. Check an equal key on update too.
+        keys = [f'key_{i}' for i in range(40000)]
+        d = dict.fromkeys(keys, 0)
+        for key in keys[::4]:
+            del d[key]
+        other = d.copy()
+        self.assertEqual(other.popitem(), (keys[-1], 0))
+        for key in keys[1::4]:
+            other[(' ' + key)[1:]] = 1
+        self.assertEqual(list(other), [k for i, k in enumerate(keys[:-1]) if i % 4])
+        self.assertTrue(all(k in other and other[k] == 1 for k in keys[1::4]))
+        self.assertTrue(all(k not in other for k in keys[::4]))
+        other.update(dict.fromkeys(keys[::4], 2))
+        self.assertEqual(list(other)[-10000:], keys[::4])
+        self.assertTrue(all(k in other for k in keys[:-1]))
+        self.assertIn(keys[-1], d)
+
+    def test_membership_after_key_layout_change(self):
+        class Key:
+            def __hash__(self):
+                return hash('word')
+
+            def __eq__(self, other):
+                d.clear()
+                d['word'] = None
+                return False
+
+        d = {Key(): 1}
+        self.assertIn('word', d)
+        self.assertEqual(d, {'word': None})
+
+    def test_membership_pending_split_key(self):
+        class C:
+            pass
+
+        a, b = C(), C()
+        a.x = a.y = b.x = None
+        self.assertIn('x', b.__dict__)
+        self.assertNotIn('y', b.__dict__)
+        b.y = None
+        self.assertIn('y', b.__dict__)
+        del b.y
+        self.assertNotIn('y', b.__dict__)
+
     def test_constructor(self):
         # calling built-in types without argument must return empty
         self.assertEqual(dict(), {})

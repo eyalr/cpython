@@ -1147,6 +1147,7 @@ lookdict_index(PyDictKeysObject *k, Py_hash_t hash, Py_ssize_t index)
 
 static inline Py_ALWAYS_INLINE Py_ssize_t
 do_lookup(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key, Py_hash_t hash,
+          Py_ssize_t *slot,
           int (*check_lookup)(PyDictObject *, PyDictKeysObject *, void *, Py_ssize_t ix, PyObject *key, Py_hash_t))
 {
     void *ep0 = _DK_ENTRIES(dk);
@@ -1164,8 +1165,13 @@ do_lookup(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key, Py_hash_t hash,
                 return ix;
             }
         }
-        else if (ix == DKIX_EMPTY) {
-            return DKIX_EMPTY;
+        else {
+            if (slot != NULL && *slot == DKIX_EMPTY) {
+                *slot = (Py_ssize_t)i;
+            }
+            if (ix == DKIX_EMPTY) {
+                return DKIX_EMPTY;
+            }
         }
         perturb >>= PERTURB_SHIFT;
         i = mask & (i*5 + perturb + 1);
@@ -1180,8 +1186,13 @@ do_lookup(PyDictObject *mp, PyDictKeysObject *dk, PyObject *key, Py_hash_t hash,
                 return ix;
             }
         }
-        else if (ix == DKIX_EMPTY) {
-            return DKIX_EMPTY;
+        else {
+            if (slot != NULL && *slot == DKIX_EMPTY) {
+                *slot = (Py_ssize_t)i;
+            }
+            if (ix == DKIX_EMPTY) {
+                return DKIX_EMPTY;
+            }
         }
         perturb >>= PERTURB_SHIFT;
         i = mask & (i*5 + perturb + 1);
@@ -1247,7 +1258,7 @@ unicodekeys_lookup_generic(PyDictObject *mp, PyDictKeysObject* dk, PyObject *key
         }
     }
 #endif
-    return do_lookup(mp, dk, key, hash, compare_unicode_generic);
+    return do_lookup(mp, dk, key, hash, NULL, compare_unicode_generic);
 }
 
 static inline int
@@ -1273,7 +1284,7 @@ unicodekeys_lookup_unicode(PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
         return tag_lookup(dk, key, hash);
     }
 #endif
-    return do_lookup(NULL, dk, key, hash, compare_unicode_unicode);
+    return do_lookup(NULL, dk, key, hash, NULL, compare_unicode_unicode);
 }
 
 static inline int
@@ -1307,7 +1318,7 @@ compare_generic(PyDictObject *mp, PyDictKeysObject *dk,
 static Py_ssize_t
 dictkeys_generic_lookup(PyDictObject *mp, PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
 {
-    return do_lookup(mp, dk, key, hash, compare_generic);
+    return do_lookup(mp, dk, key, hash, NULL, compare_generic);
 }
 
 static bool
@@ -1588,7 +1599,7 @@ compare_unicode_generic_threadsafe(PyDictObject *mp, PyDictKeysObject *dk,
 static Py_ssize_t
 unicodekeys_lookup_generic_threadsafe(PyDictObject *mp, PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
 {
-    return do_lookup(mp, dk, key, hash, compare_unicode_generic_threadsafe);
+    return do_lookup(mp, dk, key, hash, NULL, compare_unicode_generic_threadsafe);
 }
 
 static inline Py_ALWAYS_INLINE int
@@ -1624,7 +1635,7 @@ compare_unicode_unicode_threadsafe(PyDictObject *mp, PyDictKeysObject *dk,
 static Py_ssize_t _Py_HOT_FUNCTION
 unicodekeys_lookup_unicode_threadsafe(PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
 {
-    return do_lookup(NULL, dk, key, hash, compare_unicode_unicode_threadsafe);
+    return do_lookup(NULL, dk, key, hash, NULL, compare_unicode_unicode_threadsafe);
 }
 
 static inline Py_ALWAYS_INLINE int
@@ -1661,7 +1672,7 @@ compare_generic_threadsafe(PyDictObject *mp, PyDictKeysObject *dk,
 static Py_ssize_t
 dictkeys_generic_lookup_threadsafe(PyDictObject *mp, PyDictKeysObject* dk, PyObject *key, Py_hash_t hash)
 {
-    return do_lookup(mp, dk, key, hash, compare_generic_threadsafe);
+    return do_lookup(mp, dk, key, hash, NULL, compare_generic_threadsafe);
 }
 
 Py_ssize_t
@@ -1964,7 +1975,8 @@ insertion_resize(PyDictObject *mp, int unicode)
 
 static inline int
 insert_combined_dict(PyDictObject *mp,
-                     Py_hash_t hash, PyObject *key, PyObject *value)
+                     Py_hash_t hash, PyObject *key, PyObject *value,
+                     Py_ssize_t hashpos)
 {
     // gh-140551: If dict was cleared in _Py_dict_lookup,
     // we have to resize one more time to force general key kind.
@@ -1992,7 +2004,9 @@ insert_combined_dict(PyDictObject *mp,
     if (!dk->dk_tagged)
 #endif
     {
-        Py_ssize_t hashpos = find_empty_slot(dk, hash);
+        if (hashpos == DKIX_EMPTY) {
+            hashpos = find_empty_slot(mp->ma_keys, hash);
+        }
         dictkeys_set_index(dk, hashpos, dk->dk_nentries);
     }
 
@@ -2126,9 +2140,62 @@ insertdict(PyDictObject *mp,
 {
     assert(can_modify_dict(mp));
 
+#ifdef USE_TAGGED_INDEX
+    /* A never-deleted, non-full home bucket with no matching tag
+       rules out a duplicate. Reuse that load for the placement mask.
+       Watched tables and resizes must take the original path. */
+    PyDictKeysObject *dk = mp->ma_keys;
+    if (__builtin_expect(dk->dk_tagged == 1, 0) && PyUnicode_CheckExact(key) &&
+            dk->dk_usable > 0 && !(mp->_ma_watcher_tag & DICT_WATCHER_MASK)) {
+        TagLookup found = tag_search(dk, key, hash);
+        if (found.entry >= 0) {
+            PyObject *old = DK_UNICODE_ENTRIES(dk)[found.entry].me_value;
+            replace_value(mp, key, found.entry, old, value);
+            Py_DECREF(key);
+            return 0;
+        }
+        uint32_t free = found.vacancies;
+        if (free) {
+            TagIndex tab = tag_index(dk);
+            uint32_t home = tag_home(tab, hash);
+            uint8_t tag = tag_byte(hash);
+            uint32_t lane = tag_preferred(hash);
+            if (!(free & (1U << lane))) {
+                lane = __builtin_ctz(free);
+            }
+            Py_ssize_t n = dk->dk_nentries;
+            dk->dk_version = 0;
+            tag_write(tab, home * TAG_BUCKET_SIZE + lane, tag, n);
+            PyDictUnicodeEntry *ep = &DK_UNICODE_ENTRIES(dk)[n];
+            STORE_KEY(ep, key);
+            STORE_VALUE(ep, value);
+            STORE_KEYS_USABLE(dk, dk->dk_usable - 1);
+            STORE_KEYS_NENTRIES(dk, n + 1);
+            STORE_USED(mp, mp->ma_used + 1);
+            ASSERT_CONSISTENT(mp);
+            return 0;
+        }
+    }
+#endif
+
     PyObject *old_value = NULL;
     Py_ssize_t ix;
 
+    Py_ssize_t hashpos = DKIX_EMPTY;
+#ifndef Py_GIL_DISABLED
+    /* Exact strings on both sides rule out equality callbacks. Only reuse
+       a slot when neither resizing nor a watcher can change the table.
+       A miss records the first dummy or empty slot in probe order. */
+    if (mp->ma_keys->dk_kind == DICT_KEYS_UNICODE && PyUnicode_CheckExact(key) &&
+            !mp->ma_keys->dk_tagged && mp->ma_keys->dk_usable > 0 &&
+            !(mp->_ma_watcher_tag & DICT_WATCHER_MASK)) {
+        ix = do_lookup(mp, mp->ma_keys, key, hash, &hashpos, compare_unicode_unicode);
+        if (ix >= 0) {
+            old_value = DK_UNICODE_ENTRIES(mp->ma_keys)[ix].me_value;
+        }
+    }
+    else
+#endif
     if (_PyDict_HasSplitTable(mp) && PyUnicode_CheckExact(key)) {
         ix = insert_split_key(mp->ma_keys, key, hash);
         if (ix != DKIX_EMPTY) {
@@ -2153,7 +2220,7 @@ insertdict(PyDictObject *mp,
         //
         // NOTE: ix may not be DKIX_EMPTY because split table may have key
         // without value.
-        if (insert_combined_dict(mp, hash, key, value) < 0) {
+        if (insert_combined_dict(mp, hash, key, value, hashpos) < 0) {
             goto Fail;
         }
         STORE_USED(mp, mp->ma_used + 1);
@@ -2837,7 +2904,7 @@ _PyDict_GetItem_ExactUnicode(PyDictObject *mp, PyObject *key)
     PyDictKeysObject *dk = mp->ma_keys;
     Py_ssize_t ix;
     if (dk->dk_kind == DICT_KEYS_GENERAL) {
-        ix = do_lookup(mp, dk, key, hash, compare_generic_exact_unicode);
+        ix = do_lookup(mp, dk, key, hash, NULL, compare_generic_exact_unicode);
     }
     else {
         ix = unicodekeys_lookup_unicode(dk, key, hash);
@@ -5267,7 +5334,8 @@ dict_setdefault_ref_lock_held(PyObject *d, PyObject *key, PyObject *default_valu
         value = default_value;
 
         // See comment to this function in insertdict.
-        if (insert_combined_dict(mp, hash, Py_NewRef(key), Py_NewRef(value)) < 0) {
+        if (insert_combined_dict(mp, hash, Py_NewRef(key), Py_NewRef(value),
+                                 DKIX_EMPTY) < 0) {
             Py_DECREF(key);
             Py_DECREF(value);
             if (result) {
@@ -5698,6 +5766,19 @@ _PyDict_Contains_KnownHash(PyObject *op, PyObject *key, Py_hash_t hash)
 #ifdef Py_GIL_DISABLED
     ix = _Py_dict_lookup_threadsafe(mp, key, hash, &value);
 #else
+    /* A live index in a combined table implies a value. General
+       comparisons can change the table, in which case retry through
+       the full lookup below. Split tables still need the value check. */
+    PyDictKeysObject *dk = mp->ma_keys;
+    if (dk->dk_kind == DICT_KEYS_UNICODE && PyUnicode_CheckExact(key)) {
+        return unicodekeys_lookup_unicode(dk, key, hash) >= 0;
+    }
+    if (dk->dk_kind == DICT_KEYS_GENERAL) {
+        ix = dictkeys_generic_lookup(mp, dk, key, hash);
+        if (ix != DKIX_KEY_CHANGED) {
+            return ix == DKIX_ERROR ? -1 : ix >= 0;
+        }
+    }
     ix = _Py_dict_lookup(mp, key, hash, &value);
 #endif
     if (ix == DKIX_ERROR)

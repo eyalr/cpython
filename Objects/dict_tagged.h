@@ -134,8 +134,16 @@ tag_matches(PyObject *stored, PyObject *key, Py_hash_t hash)
            (unicode_get_hash(stored) == hash && unicode_eq(stored, key));
 }
 
-static inline Py_ssize_t
-tag_lookup(PyDictKeysObject *dk, PyObject *key, Py_hash_t hash)
+typedef struct {
+    Py_ssize_t entry;
+    uint32_t vacancies;
+} TagLookup;
+
+/* Share the same probe sequence between membership tests and stores.
+   A nonzero vacancy mask means the key is absent and the home bucket
+   can accept a new entry without searching a second time. */
+static Py_NO_INLINE TagLookup
+tag_search(PyDictKeysObject *dk, PyObject *key, Py_hash_t hash)
 {
     TagIndex tab = tag_index(dk);
     uint8_t tag = tag_byte(hash);
@@ -145,7 +153,7 @@ tag_lookup(PyDictKeysObject *dk, PyObject *key, Py_hash_t hash)
     if (*tag_at(tab, first) == tag) {
         uint32_t ix = tag_id(tab, first);
         if (tag_matches(entries[ix].me_key, key, hash)) {
-            return ix;
+            return (TagLookup){ix, 0};
         }
     }
     for (int probe = 0; probe < 2; probe++) {
@@ -155,12 +163,27 @@ tag_lookup(PyDictKeysObject *dk, PyObject *key, Py_hash_t hash)
             uint32_t pos = b * TAG_BUCKET_SIZE + __builtin_ctz(mask);
             uint32_t ix = tag_id(tab, pos);
             if (tag_matches(entries[ix].me_key, key, hash)) {
-                return ix;
+                return (TagLookup){ix, 0};
             }
             mask &= mask - 1;
         }
+        /* Before any hole is opened, an entry may occupy its alternate
+           bucket only if its home bucket has filled. Displacing an entry
+           replaces it in the same slot, so a full bucket stays full. */
+        if (probe == 0 && dk->dk_tagged == 1) {
+            uint32_t vacancies = tag_mask(tab, home, 0);
+            if (vacancies) {
+                return (TagLookup){DKIX_EMPTY, vacancies};
+            }
+        }
     }
-    return DKIX_EMPTY;
+    return (TagLookup){DKIX_EMPTY, 0};
+}
+
+static inline Py_ssize_t
+tag_lookup(PyDictKeysObject *dk, PyObject *key, Py_hash_t hash)
+{
+    return tag_search(dk, key, hash).entry;
 }
 
 /* Search at most two buckets for a single displacement. Modify nothing
@@ -222,6 +245,9 @@ tag_remove(PyDictKeysObject *dk, Py_hash_t hash, Py_ssize_t ix)
         while (mask) {
             uint32_t pos = b * TAG_BUCKET_SIZE + __builtin_ctz(mask);
             if (tag_id(tab, pos) == ix) {
+                /* Any removal, including popitem, disables early exit
+                   until the next full index rebuild. */
+                dk->dk_tagged = 2;
                 *tag_at(tab, pos) = 0;
                 return;
             }
