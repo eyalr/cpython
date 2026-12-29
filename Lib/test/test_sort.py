@@ -550,6 +550,29 @@ class TestOptimizedCompares(unittest.TestCase):
         check_against_PyObject_RichCompareBool(self, [float('nan') for
                                                       _ in range(100)])
 
+    def test_unsafe_tuple_compare_compact_int_first(self):
+        limit = (1 << sys.int_info.bits_per_digit) - 1
+        items = [
+            (int(str(first)),) + tail
+            for first in (1024, -1024, limit, -limit)
+            for tail in ((1, 2), (), (1,), (2,), (1, 2))
+        ]
+        random.Random(511).shuffle(items)
+        records = list(enumerate(items))
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                expected = sorted(items, key=lambda item: (item,),
+                                  reverse=reverse)
+                actual = sorted(items, reverse=reverse)
+                self.assertEqual(list(map(id, actual)),
+                                 list(map(id, expected)))
+                expected = sorted(records, key=lambda pair: (pair[1],),
+                                  reverse=reverse)
+                actual = sorted(records, key=lambda pair: pair[1],
+                                reverse=reverse)
+                self.assertEqual(list(map(id, actual)),
+                                 list(map(id, expected)))
+
     def test_not_all_tuples(self):
         self.assertRaises(TypeError, [(1.0, 1.0), (False, "A"), 6].sort)
         self.assertRaises(TypeError, [('a', 1), (1, 'a')].sort)

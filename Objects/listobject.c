@@ -3144,8 +3144,8 @@ unsafe_float_compare(PyObject *v, PyObject *w, MergeState *ms)
  * but run on the list [x[0] for x in L]. This allows us to optimize compares
  * on two levels (as long as [x[0] for x in L] is type-homogeneous.) The idea is
  * that most tuple compares don't involve x[1:]. */
-static int
-unsafe_tuple_compare(PyObject *v, PyObject *w, MergeState *ms)
+static inline Py_ALWAYS_INLINE int
+tuple_compare(PyObject *v, PyObject *w, MergeState *ms, bool compact_first)
 {
     PyTupleObject *vt, *wt;
     Py_ssize_t i, vlen, wlen;
@@ -3163,7 +3163,25 @@ unsafe_tuple_compare(PyObject *v, PyObject *w, MergeState *ms)
     vlen = Py_SIZE(vt);
     wlen = Py_SIZE(wt);
 
-    for (i = 0; i < vlen && i < wlen; i++) {
+    i = 0;
+    if (compact_first) {
+        /* The pre-sort check proved that both first items are exact
+           compact integers, so one numeric comparison can order them. */
+        PyObject *first_v = vt->ob_item[0];
+        PyObject *first_w = wt->ob_item[0];
+        if (first_v != first_w) {
+            assert(PyLong_CheckExact(first_v));
+            assert(PyLong_CheckExact(first_w));
+            Py_ssize_t a = _PyLong_CompactValue((PyLongObject *)first_v);
+            Py_ssize_t b = _PyLong_CompactValue((PyLongObject *)first_w);
+            if (a != b) {
+                return a < b;
+            }
+        }
+        i = 1;
+    }
+
+    for (; i < vlen && i < wlen; i++) {
         k = PyObject_RichCompareBool(vt->ob_item[i], wt->ob_item[i], Py_EQ);
         if (k < 0)
             return -1;
@@ -3178,6 +3196,18 @@ unsafe_tuple_compare(PyObject *v, PyObject *w, MergeState *ms)
         return ms->tuple_elem_compare(vt->ob_item[i], wt->ob_item[i], ms);
     else
         return PyObject_RichCompareBool(vt->ob_item[i], wt->ob_item[i], Py_LT);
+}
+
+static int
+unsafe_tuple_compare(PyObject *v, PyObject *w, MergeState *ms)
+{
+    return tuple_compare(v, w, ms, false);
+}
+
+static int
+unsafe_compact_int_tuple_compare(PyObject *v, PyObject *w, MergeState *ms)
+{
+    return tuple_compare(v, w, ms, true);
 }
 
 /* The compact integer sorter needs 64-bit pointers and vector kernels. */
@@ -3379,7 +3409,8 @@ list_sort_impl(PyListObject *self, PyObject *keyfunc, int reverse)
                 ms.tuple_elem_compare = ms.key_compare;
             }
 
-            ms.key_compare = unsafe_tuple_compare;
+            ms.key_compare = ms.tuple_elem_compare == unsafe_long_compare
+                ? unsafe_compact_int_tuple_compare : unsafe_tuple_compare;
         }
     }
     /* End of pre-sort check: ms is now set properly! */
