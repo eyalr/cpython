@@ -794,7 +794,8 @@ class StrTest(string_tests.StringLikeTest,
             ('isspace', ' \t\n\v\f\r\x1c\x1d\x1e\x1f'),
         ):
             predicate = getattr(str, method)
-            for length in (15, 16, 17, 31, 32, 33, 65):
+            for length in (15, 16, 17, 31, 32, 33, 65,
+                           95, 96, 97, 159, 160, 161):
                 data = (pattern * length)[:length]
                 self.assertTrue(predicate(data))
                 for pos in (0, length // 2, length - 1):

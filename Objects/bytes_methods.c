@@ -108,9 +108,32 @@ ascii_classify(ascii_vector bytes, enum ascii_class cls)
 static inline Py_ALWAYS_INLINE PyObject *
 ascii_all_class(const unsigned char *p, Py_ssize_t len, enum ascii_class cls)
 {
-    assert(len >= _Py_ASCII_SIMD_WIDTH);
-    const unsigned char *last = p + len - _Py_ASCII_SIMD_WIDTH;
-    for (; p < last; p += _Py_ASCII_SIMD_WIDTH) {
+    const int width = _Py_ASCII_SIMD_WIDTH;
+    assert(len >= width);
+    const unsigned char *last = p + len - width;
+
+    if (len >= 6 * width) {
+        /* Keep the early exit when the first block is invalid. */
+        if (!ascii_all(ascii_classify(ascii_load(p), cls))) {
+            Py_RETURN_FALSE;
+        }
+        p += width;
+
+        /* Reduce four full blocks together, leaving the tail block. */
+        const unsigned char *bulk_end = last - 4 * width;
+        for (; p <= bulk_end; p += 4 * width) {
+            ascii_vector a = ascii_classify(ascii_load(p), cls);
+            ascii_vector b = ascii_classify(ascii_load(p + width), cls);
+            ascii_vector c = ascii_classify(ascii_load(p + 2 * width), cls);
+            ascii_vector d = ascii_classify(ascii_load(p + 3 * width), cls);
+            ascii_vector mask = ascii_and(ascii_and(a, b), ascii_and(c, d));
+            if (!ascii_all(mask)) {
+                Py_RETURN_FALSE;
+            }
+        }
+    }
+
+    for (; p < last; p += width) {
         if (!ascii_all(ascii_classify(ascii_load(p), cls))) {
             Py_RETURN_FALSE;
         }

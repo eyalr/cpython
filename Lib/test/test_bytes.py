@@ -99,7 +99,8 @@ class BaseBytesTest:
             ('isspace', b' \t\n\v\f\r'),
         ):
             predicate = getattr(bytes, method)
-            for length in (15, 16, 17, 31, 32, 33, 65):
+            for length in (15, 16, 17, 31, 32, 33, 65,
+                           95, 96, 97, 159, 160, 161):
                 data = (pattern * length)[:length]
                 self.assertTrue(getattr(self.type2test(data), method)())
                 for pos in (0, length // 2, length - 1):
