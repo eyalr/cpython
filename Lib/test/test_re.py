@@ -1612,6 +1612,70 @@ class ReTests(unittest.TestCase):
         self.assertEqual(re.search(r"\s(b)", " b").group(1), "b")
         self.assertEqual(re.search(r"a\s", "a ").group(0), "a ")
 
+    def test_search_literal_after_line_start_alternation(self):
+        cases = (
+            (r"(?:^|(?<=\n))ERROR (\d{3})", 0),
+            (r"(?:(?<=\n)|\A)ERROR (\d{3})", re.M),
+            (r"^ERROR (\d{3})", re.M),
+            (r"(?m:^)ERROR (\d{3})", 0),
+        )
+        for filler in ("x", "π", "🦉", b"x"):
+            suffix = "ERROR 501\nERROR 502"
+            if isinstance(filler, bytes):
+                suffix = suffix.encode()
+            text = filler * 2 + suffix
+            for pattern, flags in cases:
+                with self.subTest(filler=filler, pattern=pattern, flags=flags):
+                    digit = "502"
+                    if isinstance(filler, bytes):
+                        pattern = pattern.encode()
+                        digit = digit.encode()
+                    regex = re.compile(pattern, flags)
+                    match = regex.search(text, 2, 21)
+                    self.assertEqual(match.span(), (12, 21))
+                    self.assertEqual(match.group(1), digit)
+                    self.assertIsNone(regex.search(text, 12, 20))
+                    self.assertEqual(regex.match(suffix).span(), (0, 9))
+
+    def test_multiline_search_bounds(self):
+        for filler in ("x", "π", "🦉", b"x"):
+            with self.subTest(filler=filler):
+                suffix = "\n12\n"
+                pattern = r"^[0-9]{2}"
+                if isinstance(filler, bytes):
+                    suffix = suffix.encode()
+                    pattern = pattern.encode()
+                text = filler * 257 + suffix
+                regex = re.compile(pattern, re.M)
+                self.assertEqual(regex.search(text, 1, 260).span(), (258, 260))
+                self.assertIsNone(regex.search(text, 1, 259))
+                self.assertIsNone(regex.search(text, 259))
+        self.assertEqual([m.start() for m in re.finditer("^", "a\n\n", re.M)],
+                         [0, 2, 3])
+
+    def test_search_multiline_literal_after_rejection(self):
+        self.assertEqual(re.search(r"^\n\na", "z\n\n\na", re.M).span(), (2, 5))
+        self.assertEqual(re.search(r"^aa", "xa\naa", re.M).span(), (3, 5))
+        self.assertIsNone(re.search(r"^aa", "xa\naa"))
+        self.assertIsNone(re.search(r"(?-m:^)aa", "xa\naa", re.M))
+
+    def test_search_line_start_alternation_width(self):
+        cases = (
+            (r"(?:^|(?<=\n))", "a\nb\n", [(0, 0), (2, 2), (4, 4)]),
+            (r"(?:^|(?<=\n)|y)abc", "zzyabc", [(2, 6)]),
+            (r"(?:^|(?<=\n)|)abc", "zzabc", [(2, 5)]),
+            (r"(?:^|(?<=\n)|y?)abc", "zzyabc", [(2, 6)]),
+        )
+        for pattern, text, spans in cases:
+            with self.subTest(pattern=pattern):
+                self.assertEqual([m.span() for m in re.finditer(pattern, text)],
+                                 spans)
+
+    def test_search_line_start_alternation_capture(self):
+        match = re.search(r"(?:^|(?<=(x)))abc\1", "zzxabcx")
+        self.assertEqual(match.span(), (3, 7))
+        self.assertEqual(match.groups(), ("x",))
+
     def test_search_literal_scan_bounds(self):
         cases = (
             (b"x", b"\x00"),

@@ -484,11 +484,29 @@ def _fuse_difference(data):
         out.append((op, av))
     data[:] = out
 
+def _is_line_start(av):
+    # (?:\A|(?<=\n)) and (?:^|(?<=\n)) are multiline start assertions.
+    branches = av[1]
+    if len(branches) != 2 or len(branches[0]) != 1 or len(branches[1]) != 1:
+        return False
+    left, right = branches[0][0], branches[1][0]
+    if right[0] is AT:
+        left, right = right, left
+    op, anchor = left
+    if op is not AT or anchor not in (AT_BEGINNING, AT_BEGINNING_STRING):
+        return False
+    op, assertion = right
+    return (op is ASSERT and assertion[0] < 0
+            and assertion[1].data == [(LITERAL, ord('\n'))])
+
 def _walk(seq):
     for i, (op, av) in enumerate(seq):
         for sub in _subpatterns(op, av):
             _walk(sub.data)
         if op is BRANCH:
+            if _is_line_start(av):
+                seq[i] = (AT, AT_BEGINNING_LINE)
+                continue
             items = _fuse_branch(av)
             if items is not None:
                 seq[i] = (IN, items)

@@ -1998,7 +1998,17 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
             state->start = state->ptr = ptr = end;
             return 0;
         }
+        /* A multiline start can only match after a newline once the
+           initial position has failed. Check that position normally so
+           pos, must_advance and an empty last line work as usual. */
+        const int line_start = (pattern[0] == SRE_OP_AT &&
+                                pattern[1] == SRE_AT_BEGINNING_LINE);
         while (status == 0 && ptr < end) {
+            if (line_start && !SRE_IS_LINEBREAK(*ptr)) {
+                ptr = SRE(find_literal)(ptr + 1, end, '\n');
+                if (ptr == end)
+                    break;
+            }
             ptr++;
             RESET_CAPTURE_GROUP();
             TRACE(("|%p|%p|SEARCH\n", pattern, ptr));
