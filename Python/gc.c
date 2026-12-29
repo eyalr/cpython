@@ -73,10 +73,28 @@ gc_clear_collecting(PyGC_Head *g)
     g->_gc_prev &= ~PREV_MASK_COLLECTING;
 }
 
+/* While _gc_prev holds gc_refs, use the first bit above the 32-bit
+ * reference count to remember containers with no references into this
+ * collection. Restoring the predecessor link discards the hint. Keep
+ * all visits when counting object visits for statistics.
+ */
+#if SIZEOF_VOID_P == 8 && !defined(Py_STATS)
+static_assert(sizeof(((PyObject *)NULL)->ob_refcnt) == sizeof(uint32_t),
+              "gc_refs and the temporary flag must fit in _gc_prev");
+#  define GC_NO_EDGES ((uintptr_t)1 << (32 + _PyGC_PREV_SHIFT))
+#else
+#  define GC_NO_EDGES ((uintptr_t)0)
+#endif
+
 static inline Py_ssize_t
 gc_get_refs(PyGC_Head *g)
 {
+#if SIZEOF_VOID_P == 8 && !defined(Py_STATS)
+    // Exclude GC_NO_EDGES from the temporary count.
+    return (uint32_t)(g->_gc_prev >> _PyGC_PREV_SHIFT);
+#else
     return (Py_ssize_t)(g->_gc_prev >> _PyGC_PREV_SHIFT);
+#endif
 }
 
 static inline void
@@ -431,9 +449,9 @@ update_refs(PyGC_Head *containers)
     return candidates;
 }
 
-/* A traversal callback for subtract_refs. */
-static int
-visit_decref(PyObject *op, void *parent)
+/* Return whether this reference targets a collection candidate. */
+static inline int
+decref_candidate(PyObject *op, void *parent)
 {
     OBJECT_STAT_INC(object_visits);
     _PyObject_ASSERT(_PyObject_CAST(parent), !_PyObject_IsFreed(op));
@@ -446,8 +464,17 @@ visit_decref(PyObject *op, void *parent)
          */
         if (gc_is_collecting(gc)) {
             gc_decref(gc);
+            return 1;
         }
     }
+    return 0;
+}
+
+/* The normal traversal protocol requires zero to continue visiting. */
+static int
+visit_decref(PyObject *op, void *parent)
+{
+    (void)decref_candidate(op, parent);
     return 0;
 }
 
@@ -497,13 +524,31 @@ all_none(PyObject *const *items)
 }
 #endif
 
+/* The inlined visitors never stop a traversal. During subtraction,
+ * accumulate whether the container points to a collection candidate.
+ */
+static inline int
+gc_visit(PyObject *item, visitproc visit, void *arg)
+{
+    if (item == NULL) {
+        return 0;
+    }
+    if (visit == visit_decref) {
+        return decref_candidate(item, arg);
+    }
+    return visit(item, arg);
+}
+
 /* Inline the two GC visitors for the most common built-in containers.
  * Keep their traversal order and NULL checks in sync with tp_traverse.
- * Subclasses may have additional references and must use their slot.
+ * During subtraction return zero only when the object has no references
+ * to candidates. Subclasses may have additional references and must use
+ * their slot. Always revisit objects traversed through the slot.
  */
 static inline Py_ALWAYS_INLINE int
 gc_traverse(PyObject *op, visitproc visit, void *arg)
 {
+    int has_candidate = 0;
     if (PyList_CheckExact(op) || PyTuple_CheckExact(op)) {
         PyObject **items = PyList_CheckExact(op)
             ? ((PyListObject *)op)->ob_item
@@ -518,16 +563,16 @@ gc_traverse(PyObject *op, visitproc visit, void *arg)
                 i -= 8;
                 if (!all_none(items + i)) {
                     for (int j = 8; --j >= 0; ) {
-                        Py_VISIT(items[i + j]);
+                        has_candidate |= gc_visit(items[i + j], visit, arg);
                     }
                 }
             }
         }
 #endif
         while (--i >= 0) {
-            Py_VISIT(items[i]);
+            has_candidate |= gc_visit(items[i], visit, arg);
         }
-        return 0;
+        return has_candidate;
     }
     if (PyDict_CheckExact(op)) {
         PyDictKeysObject *keys = ((PyDictObject *)op)->ma_keys;
@@ -536,12 +581,13 @@ gc_traverse(PyObject *op, visitproc visit, void *arg)
             PyDictUnicodeEntry *entries = DK_UNICODE_ENTRIES(keys);
             Py_ssize_t n = keys->dk_nentries;
             for (Py_ssize_t i = 0; i < n; i++) {
-                Py_VISIT(entries[i].me_value);
+                has_candidate |= gc_visit(entries[i].me_value, visit, arg);
             }
-            return 0;
+            return has_candidate;
         }
     }
-    return Py_TYPE(op)->tp_traverse(op, visit, arg);
+    (void)Py_TYPE(op)->tp_traverse(op, visit, arg);
+    return 1;
 }
 
 /* Subtract internal references from gc_refs.  After this, gc_refs is >= 0
@@ -554,7 +600,9 @@ subtract_refs(PyGC_Head *containers)
     PyGC_Head *gc = GC_NEXT(containers);
     for (; gc != containers; gc = GC_NEXT(gc)) {
         PyObject *op = FROM_GC(gc);
-        (void)gc_traverse(op, visit_decref, op);
+        if (!gc_traverse(op, visit_decref, op)) {
+            gc->_gc_prev |= GC_NO_EDGES;
+        }
     }
 }
 
@@ -601,6 +649,7 @@ visit_reachable(PyObject *op, void *arg)
         _PyGCHead_SET_PREV(next, prev);
 
         gc_list_append(gc, reachable);
+        // The predecessor link overwrote any hint. Traverse it again.
         gc_set_refs(gc, 1);
     }
     else if (gc_refs == 0) {
@@ -609,7 +658,8 @@ visit_reachable(PyObject *op, void *arg)
          * we need to do is tell move_unreachable that it's
          * reachable.
          */
-        gc_set_refs(gc, 1);
+        // Preserve GC_NO_EDGES when changing the count from zero to one.
+        gc->_gc_prev |= (uintptr_t)1 << _PyGC_PREV_SHIFT;
     }
     /* Else there's nothing to do.
      * If gc_refs > 0, it must be in move_unreachable's 'young'
@@ -665,7 +715,9 @@ move_unreachable(PyGC_Head *young, PyGC_Head *unreachable)
                                       "refcount is too small");
             // NOTE: visit_reachable may change gc->_gc_next when
             // young->_gc_prev == gc.  Don't do gc = GC_NEXT(gc) before!
-            (void)gc_traverse(op, visit_reachable, young);
+            if (!(gc->_gc_prev & GC_NO_EDGES)) {
+                (void)gc_traverse(op, visit_reachable, young);
+            }
             // relink gc_prev to prev element.
             _PyGCHead_SET_PREV(gc, prev);
             // gc is not COLLECTING state after here.

@@ -97,6 +97,41 @@ class GCTests(unittest.TestCase):
         del d
         self.assertEqual(gc.collect(), 1)
 
+    def test_leaf_containers_in_cycle(self):
+        # A container without outgoing GC references is still garbage if
+        # only a dead cycle owns it. Exercise both allocation orders.
+        for first in (True, False):
+            gc.collect()
+            cycle = [] if first else None
+            row = [None] * 128
+            record = {"id": 1, "discard": None}
+            del record["discard"]
+            if not first:
+                cycle = []
+            cycle.extend((row, record, cycle))
+            del row, record, cycle
+            self.assertEqual(gc.collect(), 3)
+
+    def test_leaf_containers_can_gain_references(self):
+        class Node:
+            __slots__ = ("link", "__weakref__")
+
+        for container, key in (([None] * 128, 63), ({"value": 1}, "value")):
+            gc.collect()
+            self.assertTrue(gc.is_tracked(container))
+            node = Node()
+            node.link = container
+            ref = weakref.ref(node)
+            container[key] = node
+            del node
+            gc.collect(0)
+            gc.collect()
+            self.assertIsNotNone(ref())
+            self.assertIs(ref(), container[key])
+            container[key] = None
+            gc.collect()
+            self.assertIsNone(ref())
+
     @requires_gil_enabled('needs the GIL collector weakref order')
     def test_weakref_after_resurrection_check(self):
         # Count only the cycle which remains unreachable after finalization.
