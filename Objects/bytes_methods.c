@@ -27,9 +27,9 @@ ascii_store(char *ptr, ascii_vector value)
 static inline ascii_vector
 ascii_range(ascii_vector bytes, unsigned char lo, unsigned char hi)
 {
-    /* Map lo to -128 and test the width of the range with a signed compare. */
-    ascii_vector shifted = _mm_add_epi8(bytes, ascii_splat(0x80 - lo));
-    return _mm_cmpgt_epi8(ascii_splat(0x80 + hi - lo + 1), shifted);
+    /* Map hi to 127 so the range occupies the largest signed byte values. */
+    ascii_vector shifted = _mm_add_epi8(bytes, ascii_splat(0x7f - hi));
+    return _mm_cmpgt_epi8(shifted, ascii_splat(0x7e - (hi - lo)));
 }
 
 #  define ascii_and _mm_and_si128
@@ -112,13 +112,21 @@ ascii_all_class(const unsigned char *p, Py_ssize_t len, enum ascii_class cls)
     assert(len >= width);
     const unsigned char *last = p + len - width;
 
-    if (len >= 6 * width) {
-        /* Keep the early exit when the first block is invalid. */
-        if (!ascii_all(ascii_classify(ascii_load(p), cls))) {
+    if (len == width) {
+        return ascii_all(ascii_classify(ascii_load(p), cls)) ? Py_True : Py_False;
+    }
+
+    /* Check the first two blocks together before entering the bulk loop.
+       Leave at least one full block for the tail. */
+    if (len >= 3 * width) {
+        ascii_vector a = ascii_classify(ascii_load(p), cls);
+        ascii_vector b = ascii_classify(ascii_load(p + width), cls);
+        if (!ascii_all(ascii_and(a, b))) {
             Py_RETURN_FALSE;
         }
-        p += width;
-
+        p += 2 * width;
+    }
+    if (len >= 7 * width) {
         /* Reduce four full blocks together, leaving the tail block. */
         const unsigned char *bulk_end = last - 4 * width;
         for (; p <= bulk_end; p += 4 * width) {
@@ -132,17 +140,21 @@ ascii_all_class(const unsigned char *p, Py_ssize_t len, enum ascii_class cls)
             }
         }
     }
-
-    for (; p < last; p += width) {
-        if (!ascii_all(ascii_classify(ascii_load(p), cls))) {
+    /* The final load can overlap the preceding block. */
+    ascii_vector tail = ascii_classify(ascii_load(last), cls);
+    if (p < last) {
+        ascii_vector head = ascii_classify(ascii_load(p), cls);
+        if (!ascii_all(ascii_and(head, tail))) {
             Py_RETURN_FALSE;
         }
-    }
-    /* Overlap the preceding block to check the tail without reading past len. */
-    if (ascii_all(ascii_classify(ascii_load(last), cls))) {
+        for (p += width; p < last; p += width) {
+            if (!ascii_all(ascii_classify(ascii_load(p), cls))) {
+                Py_RETURN_FALSE;
+            }
+        }
         Py_RETURN_TRUE;
     }
-    Py_RETURN_FALSE;
+    return ascii_all(tail) ? Py_True : Py_False;
 }
 
 PyObject *
@@ -267,7 +279,7 @@ PyObject*
 _Py_bytes_isdigit(const char *cptr, Py_ssize_t len)
 {
     const unsigned char *p = (const unsigned char *)cptr;
-    if (len == 0 || !Py_ISDIGIT(*p)) {
+    if (len == 0 || *p < '0' || *p > '9') {
         Py_RETURN_FALSE;
     }
 
@@ -279,7 +291,7 @@ _Py_bytes_isdigit(const char *cptr, Py_ssize_t len)
 
     const unsigned char *e = p + len;
     for (p++; p < e; p++) {
-        if (!Py_ISDIGIT(*p))
+        if (*p < '0' || *p > '9')
             Py_RETURN_FALSE;
     }
     Py_RETURN_TRUE;
