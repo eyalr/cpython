@@ -5446,6 +5446,41 @@ unicode_decode_utf8_nonascii(const char *s, Py_ssize_t size, Py_ssize_t pos,
     Py_ssize_t maxsize = size;
 
     unsigned char ch = (unsigned char)(s[pos]);
+    /* For a short Latin-1 prefix, decode before allocating the result.
+       The number of code points cannot exceed the input byte count. */
+    enum { SHORT_UTF8_LIMIT = 16 };
+    if (size <= SHORT_UTF8_LIMIT && error_handler == _Py_ERROR_STRICT &&
+        !consumed && (ch & 0xfe) == 0xc2)
+    {
+        Py_UCS1 decoded[SHORT_UTF8_LIMIT];
+        memcpy(decoded, s, pos);
+        const char *p = s + pos;
+        Py_ssize_t length = pos;
+        Py_UCS4 wider = ucs1lib_utf8_decode(&p, end, decoded, &length);
+        if (wider == 0 && p == end) {
+            if (length == 1) {
+                return get_latin1_char(decoded[0]);
+            }
+            PyObject *u = PyUnicode_New(length, 0xff);
+            if (u != NULL) {
+                memcpy(PyUnicode_1BYTE_DATA(u), decoded, length);
+            }
+            return u;
+        }
+        if (wider > 0xff) {
+            /* The decoder consumed the first non-Latin-1 character. */
+            Py_UCS4 buf[SHORT_UTF8_LIMIT];
+            _PyUnicode_CONVERT_BYTES(Py_UCS1, Py_UCS4, decoded,
+                                     decoded + length, buf);
+            buf[length++] = wider;
+            if (ucs4lib_utf8_decode(&p, end, buf, &length) == 0 && p == end) {
+                return PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND,
+                                                 buf, length);
+            }
+        }
+        /* Leave malformed and incomplete sequences to the error handler. */
+    }
+
     // error handler other than strict may remove/replace the invalid byte.
     // consumed != NULL allows 1~3 bytes remainings.
     // 0x80 <= ch < 0xc2 is invalid start byte that cause UnicodeDecodeError.

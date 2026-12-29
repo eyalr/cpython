@@ -862,6 +862,31 @@ class UTF8Test(ReadTest, unittest.TestCase):
                     self.assertEqual(codecs.utf_8_decode(unaligned, 'strict', True),
                                      (text, len(raw)))
 
+    def test_utf8_short_latin1(self):
+        for length in (15, 16, 17):
+            for offset in range(length - 1):
+                text = 'a' * offset + 'é' + '\x00' * (length - offset - 2)
+                with self.subTest(length=length, offset=offset):
+                    self.assertEqual(text.encode().decode(), text)
+        for suffix in ('', 'Ā', '€', '🐏', 'Āé€', '€🐏ab', '🐏Āé'):
+            text = 'aéÿ' + suffix
+            self.assertEqual(text.encode().decode(), text)
+
+        prefix = b'a\xc3\xa9'
+        for suffix, reason in (
+            (b'\xc3', 'unexpected end of data'),
+            (b'\xc3z', 'invalid continuation byte'),
+            (b'\xbf', 'invalid start byte'),
+        ):
+            with self.subTest(suffix=suffix):
+                with self.assertRaises(UnicodeDecodeError) as exc:
+                    (prefix + suffix).decode()
+                self.assertEqual((exc.exception.start, exc.exception.end,
+                                  exc.exception.reason),
+                                 (len(prefix), len(prefix) + 1, reason))
+        self.assertEqual(codecs.utf_8_decode(prefix + b'\xc3', 'strict', False),
+                         ('aé', len(prefix)))
+
     def test_utf8_errors_after_latin1_runs(self):
         for ascii_length in range(10):
             text = ('\x80\xff' + 'a' * ascii_length) * 32
