@@ -1,5 +1,6 @@
 from test import support
 import random
+import sys
 import unittest
 from functools import cmp_to_key
 
@@ -153,6 +154,25 @@ class TestBase(unittest.TestCase):
 
 
 class TestCompactIntSort(unittest.TestCase):
+    def test_compact_int_short_runs(self):
+        # Equal keys can be distinct objects. Check both signs of the
+        # largest compact value, minrun boundaries and short final runs.
+        limit = (1 << sys.int_info.bits_per_digit) - 1
+        pattern = (limit, 400, -limit, 400, 0, -400, 400, -limit, 700)
+        for n in (2, 3, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 127, 129,
+                  257, 511, 1023):
+            keys = [int(str(pattern[i % len(pattern)])) for i in range(n)]
+            for reverse in (False, True):
+                with self.subTest(n=n, reverse=reverse):
+                    order = sorted(range(n), key=lambda i: (keys[i],),
+                                   reverse=reverse)
+                    actual = sorted(keys, reverse=reverse)
+                    self.assertEqual(list(map(id, actual)),
+                                     [id(keys[i]) for i in order])
+                    indices = list(range(n))
+                    indices.sort(key=keys.__getitem__, reverse=reverse)
+                    self.assertEqual(indices, order)
+
     def test_compact_int_order_and_identity(self):
         rng = random.Random(918)
         for size in (1023, 1024, 1025, 4093, 8192, 8193):

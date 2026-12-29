@@ -2126,6 +2126,43 @@ binarysort(MergeState *ms, const sortslice *ss, Py_ssize_t n, Py_ssize_t ok)
     return -1;
 }
 
+static Py_NO_INLINE void
+compact_int_insertion_sort(const sortslice *ss, Py_ssize_t n, Py_ssize_t ok)
+{
+    assert(0 < ok && ok < n && n <= MAX_MINRUN);
+
+    /* Use numeric keys for insertion. The low word breaks ties by each
+       key's input position within this run. */
+    PyObject *keys[MAX_MINRUN];
+    uint64_t order[MAX_MINRUN];
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *key = ss->keys[i];
+        keys[i] = key;
+        uint32_t value = (uint32_t)_PyLong_CompactValue((PyLongObject *)key);
+        order[i] = ((uint64_t)(value ^ (UINT32_C(1) << 31)) << 32) | i;
+    }
+    for (; ok < n; ++ok) {
+        uint64_t pivot = order[ok];
+        Py_ssize_t pos = ok;
+        while (pos > 0 && order[pos - 1] > pivot) {
+            order[pos] = order[pos - 1];
+            --pos;
+        }
+        order[pos] = pivot;
+    }
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        ss->keys[i] = keys[(uint32_t)order[i]];
+    }
+    if (ss->values != NULL) {
+        memcpy(keys, ss->values, n * sizeof(*keys));
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            ss->values[i] = keys[(uint32_t)order[i]];
+        }
+    }
+}
+
+static int unsafe_long_compare(PyObject *, PyObject *, MergeState *);
+
 static void
 sortslice_reverse(sortslice *s, Py_ssize_t n)
 {
@@ -2174,9 +2211,21 @@ count_run(MergeState *ms, sortslice *slo, Py_ssize_t nremaining)
 
     assert(nremaining);
     /* try ascending run first */
-    for (n = 1; n < nremaining; ++n) {
-        IF_NEXT_SMALLER
-            break;
+    if (ms->key_compare == unsafe_long_compare) {
+        /* Keep the previous value in hand when scanning compact integers. */
+        intptr_t prev = _PyLong_CompactValue((PyLongObject *)lo[0]);
+        for (n = 1; n < nremaining; ++n) {
+            intptr_t next = _PyLong_CompactValue((PyLongObject *)lo[n]);
+            if (next < prev)
+                break;
+            prev = next;
+        }
+    }
+    else {
+        for (n = 1; n < nremaining; ++n) {
+            IF_NEXT_SMALLER
+                break;
+        }
     }
     if (n == nremaining)
         return n;
@@ -3339,6 +3388,8 @@ list_sort_impl(PyListObject *self, PyObject *keyfunc, int reverse)
     if (nremaining < 2)
         goto succeed;
 
+    const bool compact = ms.key_compare == unsafe_long_compare;
+
     /* Reverse sort stability achieved by initially reversing the list,
     applying a stable forward sort, then reversing the final result. */
     if (reverse) {
@@ -3359,11 +3410,15 @@ list_sort_impl(PyListObject *self, PyObject *keyfunc, int reverse)
             goto fail;
         /* If short, extend to min(minrun, nremaining). */
         minrun = minrun_next(&ms);
-        if (n < minrun) {
+        if (n < minrun && n < nremaining) {
             const Py_ssize_t force = nremaining <= minrun ?
                               nremaining : minrun;
-            if (binarysort(&ms, &lo, force, n) < 0)
+            if (compact) {
+                compact_int_insertion_sort(&lo, force, n);
+            }
+            else if (binarysort(&ms, &lo, force, n) < 0) {
                 goto fail;
+            }
             n = force;
         }
         /* Maybe merge pending runs. */
