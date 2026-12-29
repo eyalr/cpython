@@ -35,25 +35,29 @@ STRINGLIB(utf8_decode)(const char **inptr, const char *end,
         unsigned char a = s[0];
         if (a < 0x80) {
             __m128i bytes = _mm_loadu_si128((const __m128i *)s);
-            if (!_mm_movemask_epi8(bytes)) {
+            unsigned int mask = _mm_movemask_epi8(bytes);
+            if (mask == 0) {
                 _mm_storeu_si128((__m128i *)p, bytes);
                 s += 16;
                 p += 16;
                 continue;
             }
-            /* Copy a short ASCII prefix and handle its following pair. */
-            if ((unsigned char)s[1] < 0x80) {
+            /* Consume a short ASCII run from the mask. */
+            if ((mask & 2) != 0) {
+                *p++ = *s++;
+            }
+            else {
                 memcpy(p, s, 2);
                 s += 2;
                 p += 2;
-            }
-            if ((unsigned char)*s < 0x80) {
-                *p++ = *s++;
+                if ((mask & 4) == 0) {
+                    *p++ = *s++;
+                    if ((mask & 8) == 0) {
+                        continue;
+                    }
+                }
             }
             a = *s;
-            if (a < 0x80) {
-                continue;
-            }
         }
         unsigned char b = s[1];
         if ((a & 0xfe) != 0xc2 || !IS_CONTINUATION_BYTE(b)) {

@@ -851,7 +851,7 @@ class UTF8Test(ReadTest, unittest.TestCase):
 
     def test_utf8_latin1_runs(self):
         latin1 = '\x80\xbf\xc0\xff'
-        for ascii_length in range(10):
+        for ascii_length in range(18):
             unit = latin1 + 'a' * ascii_length
             for repeats in (1, 2, 31):
                 text = unit * repeats
