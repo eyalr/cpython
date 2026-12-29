@@ -9,6 +9,10 @@
 #endif
 
 #include "Python.h"
+#if defined(__SSE2__) && (defined(__GNUC__) || defined(__clang__))
+#  include <emmintrin.h>
+#  define JSON_SSE2
+#endif
 #include "pycore_ceval.h"         // _Py_EnterRecursiveCall()
 #include "pycore_critical_section.h" // Py_BEGIN_CRITICAL_SECTION_SEQUENCE_FAST()
 #include "pycore_dict.h"          // _PyDict_SetItem_Take2()
@@ -123,6 +127,72 @@ encoder_encode_float(PyEncoderObject *s, PyObject *obj);
 #define S_CHAR(c) (c >= ' ' && c <= '~' && c != '\\' && c != '"')
 #define IS_WHITESPACE(c) (((c) == ' ') || ((c) == '\t') || ((c) == '\n') || ((c) == '\r'))
 
+#ifdef JSON_SSE2
+/* Mark the quotes, backslashes and control characters in 16 code points.
+   ASCII-only output also marks DEL and non-ASCII bytes in one-byte input. */
+static inline unsigned
+json_specials(const void *data, int kind, bool ascii_only)
+{
+    const char *p = data;
+    __m128i v = _mm_loadu_si128((const __m128i *)p);
+    /* Signed saturation maps wide non-ASCII characters to 127 or 128
+       (as unsigned bytes), neither of which is a JSON delimiter or control. */
+    if (kind != PyUnicode_1BYTE_KIND) {
+        __m128i b = _mm_loadu_si128((const __m128i *)(p + 16));
+        if (kind == PyUnicode_4BYTE_KIND) {
+            __m128i c = _mm_loadu_si128((const __m128i *)(p + 32));
+            __m128i d = _mm_loadu_si128((const __m128i *)(p + 48));
+            v = _mm_packs_epi32(v, b);
+            b = _mm_packs_epi32(c, d);
+        }
+        v = _mm_packs_epi16(v, b);
+    }
+    __m128i quotes = _mm_cmpeq_epi8(v, _mm_set1_epi8('"'));
+    __m128i slash = _mm_cmpeq_epi8(v, _mm_set1_epi8('\\'));
+    __m128i ctl = _mm_cmpeq_epi8(_mm_subs_epu8(v, _mm_set1_epi8(31)),
+                                 _mm_setzero_si128());
+    if (ascii_only) {
+        __m128i high = _mm_cmpeq_epi8(_mm_max_epu8(v, _mm_set1_epi8(127)), v);
+        ctl = _mm_or_si128(ctl, high);
+    }
+    return (unsigned)_mm_movemask_epi8(_mm_or_si128(ctl, _mm_or_si128(quotes, slash)));
+}
+
+/* ASCII-only output uses one-byte input, so an escape adds at most five
+   characters. The caller has checked that the total fits in Py_ssize_t. */
+static inline Py_ssize_t
+json_escaped_size(const void *data, int kind, Py_ssize_t len, bool ascii_only)
+{
+    const char *p = data;
+    Py_ssize_t extra = 0;
+    Py_ssize_t i = 0;
+    for (; i < len; i += 16) {
+        unsigned mask;
+        if (len - i >= 16) {
+            mask = json_specials(p + kind * i, kind, ascii_only);
+        }
+        else {
+            mask = (1U << (len - i)) - 1;
+        }
+        while (mask) {
+            Py_UCS4 ch = PyUnicode_READ(kind, data, i + __builtin_ctz(mask));
+            switch (ch) {
+                case '"': case '\\': case '\b': case '\f':
+                case '\n': case '\r': case '\t':
+                    extra++;
+                    break;
+                default:
+                    if (ch < 32 || (ascii_only && ch >= 127)) {
+                        extra += 5;
+                    }
+            }
+            mask &= mask - 1;
+        }
+    }
+    return len + 2 + extra;
+}
+#endif
+
 static Py_ssize_t
 ascii_escape_unichar(Py_UCS4 c, unsigned char *output, Py_ssize_t chars)
 {
@@ -164,6 +234,13 @@ ascii_escape_size(const void *input, int kind, Py_ssize_t input_chars)
 {
     Py_ssize_t i;
     Py_ssize_t output_size;
+
+#ifdef JSON_SSE2
+    if (kind == PyUnicode_1BYTE_KIND && input_chars >= 16 &&
+            input_chars <= (PY_SSIZE_T_MAX - 2) / 6) {
+        return json_escaped_size(input, kind, input_chars, true);
+    }
+#endif
 
     /* Compute the output size */
     for (i = 0, output_size = 2; i < input_chars; i++) {
@@ -238,6 +315,31 @@ ascii_escape_unicode(PyObject *pystr)
     return ascii_escape_unicode_and_size(input, kind, input_chars, output_size);
 }
 
+/* Reserve both quotes and their contents together. As in the escaped
+   path, copy the original data without invoking str() on subclasses. */
+static int
+write_unescaped(PyUnicodeWriter *writer, PyObject *str, Py_ssize_t size)
+{
+    _PyUnicodeWriter *w = (_PyUnicodeWriter *)writer;
+    if (_PyUnicodeWriter_Prepare(w, size, PyUnicode_MAX_CHAR_VALUE(str)) < 0) {
+        return -1;
+    }
+    Py_ssize_t len = PyUnicode_GET_LENGTH(str);
+    PyUnicode_WRITE(w->kind, w->data, w->pos, '"');
+    w->pos++;
+    if (w->kind == PyUnicode_KIND(str)) {
+        memcpy((char *)w->data + w->pos * w->kind, PyUnicode_DATA(str),
+               len * w->kind);
+        w->pos += len;
+    }
+    else if (_PyUnicodeWriter_WriteStr(w, str) < 0) {
+        return -1;
+    }
+    PyUnicode_WRITE(w->kind, w->data, w->pos, '"');
+    w->pos++;
+    return 0;
+}
+
 static int
 write_escaped_ascii(PyUnicodeWriter *writer, PyObject *pystr)
 {
@@ -255,17 +357,7 @@ write_escaped_ascii(PyUnicodeWriter *writer, PyObject *pystr)
     }
 
     if (output_size == input_chars + 2) {
-        /* No need to escape anything */
-        if (PyUnicodeWriter_WriteChar(writer, '"') < 0) {
-            return -1;
-        }
-        // gh-148241: Avoid PyUnicodeWriter_WriteStr() which calls str(obj)
-        // on str subclasses
-        assert(PyUnicode_IS_ASCII(pystr));
-        if (PyUnicodeWriter_WriteASCII(writer, input, input_chars) < 0) {
-            return -1;
-        }
-        return PyUnicodeWriter_WriteChar(writer, '"');
+        return write_unescaped(writer, pystr, output_size);
     }
 
     PyObject *rval = ascii_escape_unicode_and_size(input, kind, input_chars, output_size);
@@ -281,6 +373,12 @@ escape_size(const void *input, int kind, Py_ssize_t input_chars)
 {
     Py_ssize_t i;
     Py_ssize_t output_size;
+
+#ifdef JSON_SSE2
+    if (input_chars >= 16 && input_chars <= (PY_SSIZE_T_MAX - 2) / 6) {
+        return json_escaped_size(input, kind, input_chars, false);
+    }
+#endif
 
     /* Compute the output size */
     for (i = 0, output_size = 2; i < input_chars; i++) {
@@ -399,16 +497,7 @@ write_escaped_unicode(PyUnicodeWriter *writer, PyObject *pystr)
     }
 
     if (output_size == input_chars + 2) {
-        /* No need to escape anything */
-        if (PyUnicodeWriter_WriteChar(writer, '"') < 0) {
-            return -1;
-        }
-        // gh-148241: Avoid PyUnicodeWriter_WriteStr() which calls str(obj)
-        // on str subclasses
-        if (_PyUnicodeWriter_WriteStr((_PyUnicodeWriter*)writer, pystr) < 0) {
-            return -1;
-        }
-        return PyUnicodeWriter_WriteChar(writer, '"');
+        return write_unescaped(writer, pystr, output_size);
     }
 
     PyObject *rval = escape_unicode_and_size(input, kind, maxchar, input_chars, output_size);
@@ -496,25 +585,39 @@ scanstring_unicode(PyObject *pystr, Py_ssize_t end, int strict, Py_ssize_t *next
         PyErr_SetString(PyExc_ValueError, "end is out of bounds");
         goto bail;
     }
+#ifdef JSON_SSE2
+    /* A short span between escapes predicts another short span. */
+    bool long_span = true;
+#endif
     while (1) {
         /* Find the end of the string or the next escape */
-        Py_UCS4 c;
-        {
-            // Use tight scope variable to help register allocation.
-            Py_UCS4 d = 0;
-            for (next = end; next < len; next++) {
-                d = PyUnicode_READ(kind, buf, next);
-                if (d == '"' || d == '\\') {
+        Py_UCS4 c = 0;
+        next = end;
+#ifdef JSON_SSE2
+        if (strict && long_span) {
+            const char *p = buf;
+            for (; len - next >= 16; next += 16) {
+                unsigned mask = json_specials(p + next * kind, kind, false);
+                if (mask) {
+                    next += __builtin_ctz(mask);
                     break;
                 }
-                if (d <= 0x1f && strict) {
-                    raise_errmsg("Invalid control character at", pystr, next);
-                    goto bail;
-                }
             }
-            c = d;
         }
-
+#endif
+        for (; next < len; next++) {
+            c = PyUnicode_READ(kind, buf, next);
+            if (c == '"' || c == '\\') {
+                break;
+            }
+            if (c <= 0x1f && strict) {
+                raise_errmsg("Invalid control character at", pystr, next);
+                goto bail;
+            }
+        }
+#ifdef JSON_SSE2
+        long_span = next - end >= 4;
+#endif
         if (c == '"') {
             // Fast path for simple case.
             if (writer == NULL) {
@@ -538,7 +641,8 @@ scanstring_unicode(PyObject *pystr, Py_ssize_t end, int strict, Py_ssize_t *next
 
         /* Pick up this chunk if it's not zero length */
         if (next != end) {
-            if (PyUnicodeWriter_WriteSubstring(writer, pystr, end, next) < 0) {
+            if (_PyUnicodeWriter_WriteSubstring((_PyUnicodeWriter *)writer,
+                                                pystr, end, next) < 0) {
                 goto bail;
             }
         }
@@ -629,7 +733,7 @@ scanstring_unicode(PyObject *pystr, Py_ssize_t end, int strict, Py_ssize_t *next
                     end -= 6;
             }
         }
-        if (PyUnicodeWriter_WriteChar(writer, c) < 0) {
+        if (_PyUnicodeWriter_WriteCharInline((_PyUnicodeWriter *)writer, c) < 0) {
             goto bail;
         }
     }
@@ -786,10 +890,15 @@ _parse_object_unicode(PyScannerObject *s, PyObject *memo, PyObject *pystr, Py_ss
             key = scanstring_unicode(pystr, idx + 1, s->strict, &next_idx);
             if (key == NULL)
                 goto bail;
-            if (PyDict_SetDefaultRef(memo, key, key, &memokey) < 0) {
-                goto bail;
+            /* Both the substring and writer paths already return the
+               empty and single Latin-1 character singletons. */
+            if (PyUnicode_GET_LENGTH(key) > 1 ||
+                    PyUnicode_KIND(key) != PyUnicode_1BYTE_KIND) {
+                if (PyDict_SetDefaultRef(memo, key, key, &memokey) < 0) {
+                    goto bail;
+                }
+                Py_SETREF(key, memokey);
             }
-            Py_SETREF(key, memokey);
             idx = next_idx;
 
             /* skip whitespace between key and : delimiter, read :, skip whitespace */

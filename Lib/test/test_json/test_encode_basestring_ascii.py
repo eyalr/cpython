@@ -31,6 +31,18 @@ class TestEncodeBasestringAscii:
             self.assertEqual(result, expect,
                 f'{result!r} != {expect!r} for {fname}({input_string!r})')
 
+    def test_escapes_at_buffer_boundaries(self):
+        for length in (15, 16, 17, 31, 32, 33):
+            for ch, escaped in (('\x00', r'\u0000'), ('\x7f', r'\u007f'),
+                                ('\xff', r'\u00ff'), ('\n', r'\n')):
+                with self.subTest(ch=ch, length=length):
+                    prefix = 'a' * length
+                    text = prefix + ch + 'b' * 32 + ch
+                    expected = '"' + prefix + escaped + 'b' * 32 + escaped + '"'
+                    self.assertEqual(self.json.encoder.encode_basestring_ascii(text),
+                                     expected)
+                    self.assertEqual(self.dumps([text]), '[' + expected + ']')
+
     def test_ordered_dict(self):
         # See issue 6105
         items = [('one', 1), ('two', 2), ('three', 3), ('four', 4), ('five', 5)]

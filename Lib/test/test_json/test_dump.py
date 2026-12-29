@@ -24,6 +24,15 @@ class TestDump:
         self.assertEqual(self.dumps(data),
                          '{"x": {"a": 1}, "y": {"b": 2}}')
 
+    def test_unescaped_strings_after_widening(self):
+        for wide in ('é', 'π', '🦉'):
+            for n in (0, 1, 15, 16, 17, 64):
+                text = 'a' * n
+                self.assertEqual(self.dumps([wide, text], ensure_ascii=False),
+                                 f'["{wide}", "{text}"]')
+                self.assertEqual(self.dumps([text, text], separators=(wide, ':')),
+                                 f'["{text}"{wide}"{text}"]')
+
     def test_dump_skipkeys(self):
         v = {b'invalid_key': False, 'valid_key': True}
         with self.assertRaises(TypeError):

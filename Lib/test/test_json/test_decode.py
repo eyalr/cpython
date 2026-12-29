@@ -135,6 +135,15 @@ class TestDecode:
         self.check_keys_reuse(s, decoder.decode)
         self.assertFalse(decoder.memo)
 
+    def test_short_keys_reuse(self):
+        # Mix plain and escaped keys, including an escaped quote.
+        for source in (
+            r'[{"":1,"x":2},{"":3,"\u0078":4}]',
+            r'[{"é":1,"\"":2},{"\u00e9":3,"\u0022":4}]',
+            r'[{"π":1,"🦉":2},{"\u03c0":3,"\ud83e\udd89":4}]',
+        ):
+            self.check_keys_reuse(source, self.loads)
+
     def test_extra_data(self):
         s = '[1, 2, 3]5'
         msg = 'Extra data'

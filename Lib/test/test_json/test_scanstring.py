@@ -85,6 +85,30 @@ class TestScanstring:
             scanstring('["Bad value", truth]', 2, True),
             ('Bad value', 12))
 
+    def test_escapes_at_scan_boundaries(self):
+        scanstring = self.json.decoder.scanstring
+        for ch in ('a', '\xff', '\u807f', '\U00010022'):
+            for length in (0, 1, 15, 16, 17, 31, 32, 33):
+                with self.subTest(ch=ch, length=length):
+                    prefix = ch * length
+                    escaped = prefix + r'\n\"\\\ud834\udd20' + ch * 17
+                    decoded = prefix + '\n"\\\U0001d120' + ch * 17
+                    self.assertEqual(scanstring('"' + escaped + '"', 1),
+                                     (decoded, len(escaped) + 2))
+
+    def test_controls_at_scan_boundaries(self):
+        scanstring = self.json.decoder.scanstring
+        for ch in ('a', '\xff', '\u805c', '\U0001001f'):
+            for length in (15, 16, 17, 31, 32, 33):
+                with self.subTest(ch=ch, length=length):
+                    content = ch * length + '\x1f' + ch * 17
+                    text = '"' + content + '"'
+                    self.assertEqual(scanstring(text, 1, False),
+                                     (content, len(text)))
+                    with self.assertRaises(self.JSONDecodeError) as cm:
+                        scanstring(text, 1, True)
+                    self.assertEqual(cm.exception.pos, length + 1)
+
     def test_surrogates(self):
         scanstring = self.json.decoder.scanstring
         def assertScan(given, expect):
