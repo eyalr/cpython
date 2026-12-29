@@ -122,6 +122,18 @@ class GCTests(unittest.TestCase):
         self.assertEqual(gc.collect(), 1)
         self.assertIsNone(ref())
 
+    def test_container_cycle_with_repeated_references(self):
+        # The dictionary has a hole and the list refers to the same tracked
+        # tuple twice. Both edges must be visited when counting references.
+        items = [None] * 129
+        mapping = {"unused": None, "items": items}
+        del mapping["unused"]
+        items[0] = items[65] = (mapping,)
+        gc.collect()
+        self.assertIs(items[0][0]["items"], items)
+        del items, mapping
+        self.assertEqual(gc.collect(), 3)
+
     def test_tuple(self):
         # since tuples are immutable we close the loop with a list
         l = []

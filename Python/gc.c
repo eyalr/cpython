@@ -473,6 +473,37 @@ _PyGC_VisitFrameStack(_PyInterpreterFrame *frame, visitproc visit, void *arg)
     return 0;
 }
 
+/* Inline the two GC visitors for the most common built-in containers.
+ * Keep their traversal order and NULL checks in sync with tp_traverse.
+ * Subclasses may have additional references and must use their slot.
+ */
+static inline Py_ALWAYS_INLINE int
+gc_traverse(PyObject *op, visitproc visit, void *arg)
+{
+    if (PyList_CheckExact(op) || PyTuple_CheckExact(op)) {
+        PyObject **items = PyList_CheckExact(op)
+            ? ((PyListObject *)op)->ob_item
+            : ((PyTupleObject *)op)->ob_item;
+        for (Py_ssize_t i = Py_SIZE(op); --i >= 0; ) {
+            Py_VISIT(items[i]);
+        }
+        return 0;
+    }
+    if (PyDict_CheckExact(op)) {
+        PyDictKeysObject *keys = ((PyDictObject *)op)->ma_keys;
+        if (keys->dk_kind == DICT_KEYS_UNICODE) {
+            // Combined table with exact str keys. Only values can be tracked.
+            PyDictUnicodeEntry *entries = DK_UNICODE_ENTRIES(keys);
+            Py_ssize_t n = keys->dk_nentries;
+            for (Py_ssize_t i = 0; i < n; i++) {
+                Py_VISIT(entries[i].me_value);
+            }
+            return 0;
+        }
+    }
+    return Py_TYPE(op)->tp_traverse(op, visit, arg);
+}
+
 /* Subtract internal references from gc_refs.  After this, gc_refs is >= 0
  * for all objects in containers. The ones with gc_refs > 0 are directly
  * reachable from outside containers, and so can't be collected.
@@ -480,14 +511,10 @@ _PyGC_VisitFrameStack(_PyInterpreterFrame *frame, visitproc visit, void *arg)
 static void
 subtract_refs(PyGC_Head *containers)
 {
-    traverseproc traverse;
     PyGC_Head *gc = GC_NEXT(containers);
     for (; gc != containers; gc = GC_NEXT(gc)) {
         PyObject *op = FROM_GC(gc);
-        traverse = Py_TYPE(op)->tp_traverse;
-        (void) traverse(op,
-                        visit_decref,
-                        op);
+        (void)gc_traverse(op, visit_decref, op);
     }
 }
 
@@ -594,14 +621,11 @@ move_unreachable(PyGC_Head *young, PyGC_Head *unreachable)
              * the next object to visit.
              */
             PyObject *op = FROM_GC(gc);
-            traverseproc traverse = Py_TYPE(op)->tp_traverse;
             _PyObject_ASSERT_WITH_MSG(op, gc_get_refs(gc) > 0,
                                       "refcount is too small");
             // NOTE: visit_reachable may change gc->_gc_next when
             // young->_gc_prev == gc.  Don't do gc = GC_NEXT(gc) before!
-            (void) traverse(op,
-                    visit_reachable,
-                    (void *)young);
+            (void)gc_traverse(op, visit_reachable, young);
             // relink gc_prev to prev element.
             _PyGCHead_SET_PREV(gc, prev);
             // gc is not COLLECTING state after here.
