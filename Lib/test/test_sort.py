@@ -225,6 +225,30 @@ class TestCompactIntSort(unittest.TestCase):
                         self.assertEqual(list(map(id, actual)),
                                          list(map(id, expected)))
 
+    def test_compact_int_repeated_references(self):
+        data = []
+        for i in range(64):
+            # Make the sampled neighbors likely to share a pointer, with
+            # an equal but distinct object inside each repeated group.
+            key = str(1000 + (i * 5) % 7)
+            item = int(key)
+            data.extend([item] * 31 + [int(key)] + [item] * 32)
+
+        keys = [i % 31 for i in range(len(data))]
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                expected = sorted(data, key=lambda x: (x,), reverse=reverse)
+                self.assertEqual(list(map(id, sorted(data, reverse=reverse))),
+                                 list(map(id, expected)))
+
+                # Equal value pointers can have different keys.
+                next_key = iter(keys).__next__
+                actual = sorted(data, key=lambda _: next_key(), reverse=reverse)
+                order = sorted(range(len(data)), key=lambda i: (keys[i],),
+                               reverse=reverse)
+                self.assertEqual(list(map(id, actual)),
+                                 [id(data[i]) for i in order])
+
     def test_compact_int_arbitrary_values(self):
         # The packed pointer belongs to the value, even if the key is
         # a temporary int and the same object occurs more than once.

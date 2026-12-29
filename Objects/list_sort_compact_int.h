@@ -630,6 +630,14 @@ compact_int_sort(PyListObject *self, const sortslice *slice, size_t size,
     uintptr_t first = (uintptr_t)values[0] & ~window_mask;
     uintptr_t base[2] = {first, first};
     CompactIntRecord *records = (CompactIntRecord *)values;
+    /* Runs of identical unkeyed pointers can reuse the entire token. */
+    unsigned repeats = 0;
+    if (slice->values == NULL) {
+        for (size_t i = step; i <= 16 * step; i += step) {
+            repeats += values[i - 1] == values[i];
+        }
+    }
+    bool reuse = repeats >= 8;
     size_t packed;
     for (packed = 0; packed < size; ++packed) {
         uintptr_t addr = (uintptr_t)values[packed];
@@ -646,7 +654,14 @@ compact_int_sort(PyListObject *self, const sortslice *slice, size_t size,
         uint64_t key = compact_int_object_key(slice->keys[packed]) ^ transform;
         uint32_t window = high != base[0];
         uint32_t payload = (window << 31) | ((addr & window_mask) >> 3);
-        compact_int_store(records + packed, (key << 32) | payload);
+        uint64_t token = (key << 32) | payload;
+        compact_int_store(records + packed, token);
+        if (reuse) {
+            while (packed + 1 < size && values[packed + 1] == (PyObject *)addr) {
+                ++packed;
+                compact_int_store(records + packed, token);
+            }
+        }
     }
 
     if (packed == size) {
