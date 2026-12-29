@@ -114,6 +114,28 @@ class DictTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             123456 in {Key(123456): None}
 
+    def test_membership_hash_collision_callbacks(self):
+        # A partial probe before rich comparison must not call __eq__ twice.
+        comparisons = []
+
+        class Key:
+            def __hash__(self):
+                return 1024
+
+            def __eq__(self, other):
+                comparisons.append(self)
+                return False
+
+        first, second = Key(), Key()
+        # Skip the integer before comparing the two equal-hash keys.
+        d = {0: 0, first: 1, second: 2}
+        comparisons.clear()
+        self.assertIn(second, d)
+        self.assertEqual(comparisons, [first])
+        comparisons.clear()
+        self.assertNotIn(Key(), d)
+        self.assertEqual(comparisons, [first, second])
+
     def test_membership_after_key_layout_change(self):
         class Key:
             def __hash__(self):
