@@ -1816,6 +1816,35 @@ SRE(find_literal)(SRE_CHAR *ptr, SRE_CHAR *end, SRE_CHAR c)
     return ptr;
 }
 
+/* Avoid the character-set interpreter for a single range. */
+static inline Py_ALWAYS_INLINE int
+SRE(search_charset)(SRE_STATE *state, const SRE_CODE *set, SRE_CODE ch)
+{
+    if (set[0] == SRE_OP_RANGE && set[3] == SRE_OP_FAILURE) {
+        return set[1] <= ch && ch <= set[2];
+    }
+    return SRE(charset)(state, set, ch);
+}
+
+/* After a complete literal prefix, ptr is its last character. Reject a
+   following character-set miss without allocating a match context. Let
+   normal dispatch handle signal checks and debug fault injection. */
+static inline Py_ALWAYS_INLINE int
+SRE(prefix_miss)(SRE_STATE *state, const SRE_CODE *tail,
+                 const SRE_CHAR *ptr, const SRE_CHAR *end)
+{
+    if (tail[0] == SRE_OP_IN &&
+#ifdef Py_DEBUG
+            state->fail_after_count < 0 &&
+#endif
+            ((state->sigcount + 1) & SRE_SIGNAL_MASK) &&
+            (ptr + 1 == end || !SRE(search_charset)(state, tail + 2, ptr[1]))) {
+        state->sigcount++;
+        return 1;
+    }
+    return 0;
+}
+
 LOCAL(Py_ssize_t)
 SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
 {
@@ -1891,20 +1920,9 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
             state->ptr = ptr + prefix_skip;
             if (flags & SRE_INFO_LITERAL)
                 return 1; /* we got all of it */
-            /* If the next opcode is a character set, reject a miss
-               without allocating a match context. Let normal dispatch
-               handle signal checks and debug fault injection. */
-            if (prefix_skip == 1 && pattern[2] == SRE_OP_IN &&
-#ifdef Py_DEBUG
-                    state->fail_after_count < 0 &&
-#endif
-                    ((state->sigcount + 1) & SRE_SIGNAL_MASK) &&
-                    (ptr + 1 == end ||
-                     !SRE(charset)(state, pattern + 4, ptr[1]))) {
-                state->sigcount++;
-            }
-            else {
-                status = SRE(match)(state, pattern + 2*prefix_skip, 0);
+            const SRE_CODE *tail = pattern + 2*prefix_skip;
+            if (prefix_skip != 1 || !SRE(prefix_miss)(state, tail, ptr, end)) {
+                status = SRE(match)(state, tail, 0);
                 if (status != 0)
                     return status;
             }
@@ -1952,9 +1970,13 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
                     state->ptr = ptr - (prefix_len - prefix_skip - 1);
                     if (flags & SRE_INFO_LITERAL)
                         return 1; /* we got all of it */
-                    status = SRE(match)(state, pattern + 2*prefix_skip, 0);
-                    if (status != 0)
-                        return status;
+                    const SRE_CODE *tail = pattern + 2*prefix_skip;
+                    if (prefix_skip != prefix_len ||
+                            !SRE(prefix_miss)(state, tail, ptr, end)) {
+                        status = SRE(match)(state, tail, 0);
+                        if (status != 0)
+                            return status;
+                    }
                     /* close but no cigar -- try again */
                     if (++ptr >= end)
                         return 0;
@@ -1971,8 +1993,9 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
         end = (SRE_CHAR *)state->end;
         state->must_advance = 0;
         for (;;) {
-            while (ptr < end && !SRE(charset)(state, charset, *ptr))
+            while (ptr < end && !SRE(search_charset)(state, charset, *ptr)) {
                 ptr++;
+            }
             if (ptr >= end)
                 return 0;
             TRACE(("|%p|%p|SEARCH CHARSET\n", pattern, ptr));

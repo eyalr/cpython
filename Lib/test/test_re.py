@@ -1718,6 +1718,45 @@ class ReTests(unittest.TestCase):
                 self.assertEqual(match.span(), (len(prefix), len(text)))
                 self.assertEqual(match.group(1), suffix[1:])
 
+    def test_search_single_range(self):
+        for filler in ("x", "π", "🦉", b"x"):
+            for prefix in ("", "Q", "QRS"):
+                for charset, target in (("[A-C]", "A"), ("[A-C]", "C"),
+                                        ("[A-C0-9]", "7"), ("[A-Ca-c]", "b")):
+                    with self.subTest(filler=filler, prefix=prefix,
+                                      charset=charset, target=target):
+                        pattern = prefix + charset + "!"
+                        suffix = prefix + target + "!"
+                        miss = prefix + "D!"
+                        if isinstance(filler, bytes):
+                            pattern = pattern.encode()
+                            suffix = suffix.encode()
+                            miss = miss.encode()
+                        text = filler * 255 + miss * 16 + suffix
+                        regex = re.compile(pattern)
+                        start = len(text) - len(suffix)
+                        self.assertIsNone(regex.search(text, 0, len(text) - 1))
+                        self.assertEqual(regex.search(text).span(),
+                                         (start, len(text)))
+
+    def test_search_prefix_followed_by_charset(self):
+        for filler in ("x", "π", "🦉", b"x"):
+            with self.subTest(filler=filler):
+                prefix, suffix, pattern = "abab", "7!", r"abab[7-8](!)"
+                if isinstance(filler, bytes):
+                    prefix, suffix, pattern = (
+                        prefix.encode(), suffix.encode(), pattern.encode()
+                    )
+                regex = re.compile(pattern)
+                misses = (prefix + filler) * 8193
+                text = misses + prefix + prefix[:2] + suffix
+                start = len(misses) + 2
+                self.assertIsNone(regex.search(text, 0, start + len(prefix)))
+                self.assertIsNone(regex.search(text, 0, len(text) - 1))
+                match = regex.search(text)
+                self.assertEqual(match.span(), (start, len(text)))
+                self.assertEqual(match.group(1), suffix[1:])
+
     def test_search_prefix_scan_overlap(self):
         for filler, a, b, rest, digit in (
             (b"x", b"a", b"b", b"([7-8])", b"7"),
