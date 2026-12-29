@@ -609,27 +609,6 @@ compact_int_sort(PyListObject *self, const sortslice *slice, size_t size,
         }
     }
 
-    /* Keep the original value identity in each token, including keyed sorts.
-       One bit selects a 16 GiB window and 31 bits hold the aligned offset.
-       Verify this representation before modifying the detached list array. */
-    const uintptr_t window_mask = (UINT64_C(1) << 34) - 1;
-    uintptr_t base[2] = {(uintptr_t)values[0] & ~window_mask, 0};
-    bool second = false;
-    for (size_t i = 0; i < size; ++i) {
-        uintptr_t addr = (uintptr_t)values[i];
-        uintptr_t high = addr & ~window_mask;
-        if ((addr & 7) != 0) {
-            return false;
-        }
-        if (high != base[0]) {
-            if (second && high != base[1]) {
-                return false;
-            }
-            base[1] = high;
-            second = true;
-        }
-    }
-
     size_t capacity = (size + 3) / 4;
     CompactIntRecord *scratch = PyMem_Malloc(capacity * sizeof(*scratch));
     if (scratch == NULL) {
@@ -644,29 +623,48 @@ compact_int_sort(PyListObject *self, const sortslice *slice, size_t size,
         return false;
     }
 
+    /* One bit selects a 16 GiB window and 31 bits hold an aligned
+       offset. On an unrepresentable pointer, decode the packed prefix
+       in its original order before falling back to the ordinary sort. */
+    const uintptr_t window_mask = (UINT64_C(1) << 34) - 1;
+    uintptr_t first = (uintptr_t)values[0] & ~window_mask;
+    uintptr_t base[2] = {first, first};
     CompactIntRecord *records = (CompactIntRecord *)values;
-    for (size_t i = 0; i < size; ++i) {
-        uint64_t key = compact_int_object_key(slice->keys[i]) ^ transform;
-        uintptr_t addr = (uintptr_t)values[i];
-        uint32_t window = (addr & ~window_mask) != base[0];
+    size_t packed;
+    for (packed = 0; packed < size; ++packed) {
+        uintptr_t addr = (uintptr_t)values[packed];
+        uintptr_t high = addr & ~window_mask;
+        if ((addr & 7) != 0) {
+            break;
+        }
+        if (high != base[0] && high != base[1]) {
+            if (base[0] != base[1]) {
+                break;
+            }
+            base[1] = high;
+        }
+        uint64_t key = compact_int_object_key(slice->keys[packed]) ^ transform;
+        uint32_t window = high != base[0];
         uint32_t payload = (window << 31) | ((addr & window_mask) >> 3);
-        compact_int_store(records + i, (key << 32) | payload);
+        compact_int_store(records + packed, (key << 32) | payload);
     }
 
-    compact_int_powersort(records, size, scratch, capacity, kernels);
+    if (packed == size) {
+        compact_int_powersort(records, size, scratch, capacity, kernels);
+    }
 
 #if defined(__clang__) && defined(__ARM_FEATURE_SVE)
     /* As for the block exchange, avoid rounding by a variable lane mask. */
 #pragma clang loop vectorize_width(2, fixed)
 #endif
-    for (size_t i = 0; i < size; ++i) {
+    for (size_t i = 0; i < packed; ++i) {
         uint32_t payload = (uint32_t)compact_int_load(records + i);
         uintptr_t addr = base[payload >> 31] |
                          ((uintptr_t)(payload & INT32_MAX) << 3);
         values[i] = (PyObject *)addr;
     }
     PyMem_Free(scratch);
-    return true;
+    return packed == size;
 }
 
 #undef COMPACT_AVX2
