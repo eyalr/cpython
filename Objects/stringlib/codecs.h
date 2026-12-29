@@ -28,6 +28,42 @@ STRINGLIB(utf8_decode)(const char **inptr, const char *end,
     const char *s = *inptr;
     STRINGLIB_CHAR *p = dest + *outpos;
 
+#if defined(__SSE2__) && STRINGLIB_MAX_CHAR == 0xFF
+    /* A UCS1 buffer holds ASCII and the two-byte Latin-1 sequences.
+       Leave wider characters, errors and the tail to the decoder below. */
+    while (end - s >= 16) {
+        unsigned char a = s[0];
+        if (a < 0x80) {
+            __m128i bytes = _mm_loadu_si128((const __m128i *)s);
+            if (!_mm_movemask_epi8(bytes)) {
+                _mm_storeu_si128((__m128i *)p, bytes);
+                s += 16;
+                p += 16;
+                continue;
+            }
+            /* Copy a short ASCII prefix and handle its following pair. */
+            if ((unsigned char)s[1] < 0x80) {
+                memcpy(p, s, 2);
+                s += 2;
+                p += 2;
+            }
+            if ((unsigned char)*s < 0x80) {
+                *p++ = *s++;
+            }
+            a = *s;
+            if (a < 0x80) {
+                continue;
+            }
+        }
+        unsigned char b = s[1];
+        if ((a & 0xfe) != 0xc2 || !IS_CONTINUATION_BYTE(b)) {
+            break;
+        }
+        *p++ = ((a & 3) << 6) | (b & 0x3f);
+        s += 2;
+    }
+#endif
+
     while (s < end) {
         ch = (unsigned char)*s;
 
@@ -37,7 +73,8 @@ STRINGLIB(utf8_decode)(const char **inptr, const char *end,
                even when earlier input required a wider representation. */
             if (end - s >= 16) {
                 __m128i bytes = _mm_loadu_si128((const __m128i *)s);
-                if (!_mm_movemask_epi8(bytes)) {
+                unsigned int mask = _mm_movemask_epi8(bytes);
+                if (mask == 0) {
                     __m128i zero = _mm_setzero_si128();
                     __m128i lo = _mm_unpacklo_epi8(bytes, zero);
                     __m128i hi = _mm_unpackhi_epi8(bytes, zero);
@@ -54,6 +91,13 @@ STRINGLIB(utf8_decode)(const char **inptr, const char *end,
                     p += 16;
                     continue;
                 }
+                /* Each zero bit before the first set bit represents
+                   one ASCII byte in this block. */
+                while ((mask & 1) == 0) {
+                    *p++ = (unsigned char)*s++;
+                    mask >>= 1;
+                }
+                continue;
             }
 #endif
             /* Fast path for runs of ASCII characters. Given that common UTF-8
@@ -118,6 +162,55 @@ STRINGLIB(utf8_decode)(const char **inptr, const char *end,
             }
         }
 
+#if STRINGLIB_SIZEOF_CHAR > 1 && PY_LITTLE_ENDIAN
+        /* Invalid and incomplete sequences fall through for detailed errors. */
+        if (ch >= 0xe0 && end - s >= 4) {
+            uint32_t word;
+            memcpy(&word, s, sizeof(word));
+            if (STRINGLIB_SIZEOF_CHAR == 4 &&
+                (word & 0xc0c0c0f8) == 0x808080f0) {
+                Py_UCS4 value = ((word & 7) << 18) | ((word & 0x3f00) << 4)
+                              | ((word >> 10) & 0xfc0) | ((word >> 24) & 0x3f);
+                if (value >= 0x10000 && value <= 0x10ffff) {
+                    *p++ = value;
+                    s += 4;
+                    continue;
+                }
+            }
+#if SIZEOF_VOID_P == 8
+            /* Two three-byte sequences occupy separate 24-bit fields. */
+            if (end - s >= 8) {
+                uint64_t bytes;
+                memcpy(&bytes, s, sizeof(bytes));
+                if ((bytes & 0xc0c0f0c0c0f0ULL) == 0x8080e08080e0ULL) {
+                    uint64_t pair = ((bytes & 0x00000f00000fULL) << 12)
+                                  | ((bytes & 0x003f00003f00ULL) >> 2)
+                                  | ((bytes & 0x3f00003f0000ULL) >> 16);
+                    Py_UCS2 a = (Py_UCS2)pair;
+                    Py_UCS2 b = (Py_UCS2)(pair >> 24);
+                    if (a >= 0x800 && b >= 0x800 &&
+                        !Py_UNICODE_IS_SURROGATE(a) &&
+                        !Py_UNICODE_IS_SURROGATE(b))
+                    {
+                        *p++ = a;
+                        *p++ = b;
+                        s += 6;
+                        continue;
+                    }
+                }
+            }
+#endif
+            if ((word & 0x00c0c0f0) == 0x008080e0) {
+                Py_UCS4 value = ((word & 15) << 12) | ((word & 0x3f00) >> 2)
+                                | ((word >> 16) & 0x3f);
+                if (value >= 0x800 && (value < 0xd800 || value > 0xdfff)) {
+                    *p++ = value;
+                    s += 3;
+                    continue;
+                }
+            }
+        }
+#endif
         if (ch < 0xE0) {
             /* \xC2\x80-\xDF\xBF -- 0080-07FF */
             Py_UCS4 ch2;

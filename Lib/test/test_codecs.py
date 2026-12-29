@@ -849,6 +849,67 @@ class UTF8Test(ReadTest, unittest.TestCase):
                     self.assertEqual(codecs.utf_8_decode(unaligned, 'strict', True),
                                      (text, len(raw)))
 
+    def test_utf8_latin1_runs(self):
+        latin1 = '\x80\xbf\xc0\xff'
+        for ascii_length in range(10):
+            unit = latin1 + 'a' * ascii_length
+            for repeats in (1, 2, 31):
+                text = unit * repeats
+                raw = text.encode()
+                unaligned = memoryview(b'+' + raw)[1:]
+                with self.subTest(ascii_length=ascii_length, repeats=repeats):
+                    self.assertEqual(raw.decode(), text)
+                    self.assertEqual(codecs.utf_8_decode(unaligned, 'strict', True),
+                                     (text, len(raw)))
+
+    def test_utf8_errors_after_latin1_runs(self):
+        for ascii_length in range(10):
+            text = ('\x80\xff' + 'a' * ascii_length) * 32
+            prefix = text.encode()
+            cases = (
+                (b'\x80rest', 1, 'invalid start byte'),
+                (b'\xc0\xbfrest', 1, 'invalid start byte'),
+                (b'\xc2rest', 1, 'invalid continuation byte'),
+                (b'\xc3', 1, 'unexpected end of data'),
+            )
+            for invalid, length, reason in cases:
+                with self.subTest(ascii_length=ascii_length, invalid=invalid):
+                    with self.assertRaises(UnicodeDecodeError) as exc:
+                        (prefix + invalid).decode()
+                    self.assertEqual((exc.exception.start, exc.exception.end,
+                                      exc.exception.reason),
+                                     (len(prefix), len(prefix) + length, reason))
+            self.assertEqual(codecs.utf_8_decode(prefix + b'\xc3', 'strict', False),
+                             (text, len(prefix)))
+
+    def test_utf8_three_byte_pairs(self):
+        block = '\u0800\ud7ff\ue000\uffff'
+        for offset in range(8):
+            for length in range(4):
+                text = 'x' * offset + block * 16 + block[:length]
+                raw = text.encode()
+                with self.subTest(offset=offset, length=length):
+                    self.assertEqual(raw.decode(), text)
+                    for bad in (b'\xe0\x9f\xbf', b'\xed\xa0\x80', b'\xe1\x80x'):
+                        with self.assertRaises(UnicodeDecodeError) as exc:
+                            (raw + bad + b'abcdefgh').decode()
+                        self.assertEqual(exc.exception.start, len(raw))
+
+    def test_utf8_mixed_runs(self):
+        # The first non-ASCII byte can be anywhere in a 16-byte block.
+        chars = '\U00010000\u0800\ud7ff\ue000\uffff\U0010ffff'
+        for gap in range(17):
+            text = (chars + 'a' * gap) * 10
+            data = text.encode()
+            with self.subTest(gap=gap):
+                self.assertEqual(data.decode(), text)
+                for bad in (b'\xe0\x9f\xbf', b'\xed\xa0\x80',
+                            b'\xf0\x8f\xbf\xbf', b'\xf4\x90\x80\x80'):
+                    with self.assertRaises(UnicodeDecodeError) as exc:
+                        (data + bad + b'tail').decode()
+                    self.assertEqual((exc.exception.start, exc.exception.end),
+                                     (len(data), len(data) + 1))
+
     def test_utf8_truncated_after_ascii_run(self):
         for n in (127, 128, 129, 4096):
             prefix = ('z' * n + 'é' + 'w' * n).encode()
