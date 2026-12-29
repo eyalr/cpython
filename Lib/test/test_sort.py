@@ -538,6 +538,60 @@ class TestOptimizedCompares(unittest.TestCase):
         check_against_PyObject_RichCompareBool(self, [float(x) for
                                                       x in range(100)])
 
+    def test_mixed_compact_int_float_compare(self):
+        limit = (1 << sys.int_info.bits_per_digit) - 1
+        nan = float('nan')
+        numbers = [
+            0, -0.0, float(limit), limit, limit - 0.5, -limit,
+            float(-limit), -limit + 0.5, 0.0, -0.5, 0.5, 1, 1.0,
+            (1 << 53) + 1, float(1 << 53), -(1 << 1200),
+            float('inf'), float('-inf'),
+        ]
+        for extra in ([], [nan, -1, float('nan'), 4.5, nan]):
+            for prefix in (numbers[:2], numbers[1::-1]):
+                data = prefix + numbers[2:] + extra
+                for reverse in (False, True):
+                    with self.subTest(prefix=prefix, extra=extra, reverse=reverse):
+                        indices = list(range(len(data)))
+                        expected = sorted(indices, key=lambda i: (data[i],),
+                                          reverse=reverse)
+                        actual = sorted(data, reverse=reverse)
+                        self.assertEqual(list(map(id, actual)),
+                                         [id(data[i]) for i in expected])
+                        self.assertEqual(
+                            sorted(indices, key=data.__getitem__, reverse=reverse),
+                            expected,
+                        )
+
+    def test_mixed_compact_int_float_fallback(self):
+        class IntSubclass(int):
+            def __lt__(self, other):
+                raise ValueError("int subclass comparison")
+
+        class FloatSubclass(float):
+            def __lt__(self, other):
+                raise ValueError("float subclass comparison")
+
+        class Other:
+            def __lt__(self, other):
+                raise ValueError("other comparison")
+
+        for item, message in (
+            (IntSubclass(2), "int subclass comparison"),
+            (FloatSubclass(2), "float subclass comparison"),
+            (Other(), "other comparison"),
+        ):
+            with self.subTest(item=item):
+                with self.assertRaisesRegex(ValueError, message):
+                    sorted([0, 1.0, item])
+
+        # Checking tuple heads still uses the ordinary tuple comparator.
+        tuples = [(0, 1), (0.0, 0), (1, 2), (-1.5, 3), (1.0,), (0, 1)]
+        for reverse in (False, True):
+            expected = sorted(tuples, key=lambda x: (x,), reverse=reverse)
+            actual = sorted(tuples, reverse=reverse)
+            self.assertEqual(list(map(id, actual)), list(map(id, expected)))
+
     def test_unsafe_tuple_compare(self):
         # This test was suggested by Tim Peters. It verifies that the tuple
         # comparison respects the current tuple compare semantics, which do not

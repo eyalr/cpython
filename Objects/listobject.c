@@ -16,6 +16,7 @@
 #include "pycore_stackref.h"      // _Py_TryIncrefCompareStackRef()
 #include "pycore_tuple.h"         // _PyTuple_FromArraySteal()
 #include "pycore_typeobject.h"    // _Py_TYPE_VERSION_LIST
+#include <float.h>                // DBL_MANT_DIG
 #include <stddef.h>
 
 /*[clinic input]
@@ -3138,6 +3139,39 @@ unsafe_float_compare(PyObject *v, PyObject *w, MergeState *ms)
     return res;
 }
 
+#if DBL_MANT_DIG >= PyLong_SHIFT
+/* A compact integer converts exactly to double. Only exact builtins can
+ * bypass rich comparison, which can invoke Python code for other types. */
+static inline bool
+sort_key_as_double(PyObject *key, double *value)
+{
+    if (PyLong_CheckExact(key)) {
+        PyLongObject *integer = (PyLongObject *)key;
+        if (_PyLong_IsCompact(integer)) {
+            *value = (double)_PyLong_CompactValue(integer);
+            return true;
+        }
+    }
+    else if (PyFloat_CheckExact(key)) {
+        *value = PyFloat_AS_DOUBLE(key);
+        return isfinite(*value);
+    }
+    return false;
+}
+
+static int
+safe_mixed_numeric_compare(PyObject *v, PyObject *w, MergeState *ms)
+{
+    double a, b;
+    if (!sort_key_as_double(v, &a) || !sort_key_as_double(w, &b)) {
+        return safe_object_compare(v, w, ms);
+    }
+    int res = a < b;
+    assert_compare_consistent(v, w, res);
+    return res;
+}
+#endif
+
 /* Tuple compare: compare *any* two tuples, using
  * ms->tuple_elem_compare to compare the first elements, which is set
  * using the same pre-sort check as we use for ms->key_compare,
@@ -3397,6 +3431,17 @@ list_sort_impl(PyListObject *self, PyObject *keyfunc, int reverse)
         }
         else {
             ms.key_compare = safe_object_compare;
+#if DBL_MANT_DIG >= PyLong_SHIFT
+            /* Only consider top-level keys. The scan stopped at i, so
+               the comparator must still check both operands each time. */
+            if (i < saved_ob_size && Py_IS_TYPE(lo.keys[0], key_type) &&
+                ((key_type == &PyLong_Type && ints_are_bounded &&
+                  PyFloat_CheckExact(lo.keys[i])) ||
+                 (key_type == &PyFloat_Type && PyLong_CheckExact(lo.keys[i]) &&
+                  _PyLong_IsCompact((PyLongObject *)lo.keys[i])))) {
+                ms.key_compare = safe_mixed_numeric_compare;
+            }
+#endif
         }
 
         if (keys_are_in_tuples) {
