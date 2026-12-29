@@ -2051,7 +2051,10 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
         state->start = state->ptr = ptr;
         status = SRE(match)(state, pattern, 1);
         state->must_advance = 0;
-        if (status == 0 && pattern[0] == SRE_OP_AT &&
+        if (status != 0) {
+            return status;
+        }
+        if (pattern[0] == SRE_OP_AT &&
             (pattern[1] == SRE_AT_BEGINNING ||
              pattern[1] == SRE_AT_BEGINNING_STRING))
         {
@@ -2063,7 +2066,7 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
            pos, must_advance and an empty last line work as usual. */
         const int line_start = (pattern[0] == SRE_OP_AT &&
                                 pattern[1] == SRE_AT_BEGINNING_LINE);
-        while (status == 0 && ptr < end) {
+        while (ptr < end) {
             if (line_start && !SRE_IS_LINEBREAK(*ptr)) {
                 ptr = SRE(find_literal)(ptr + 1, end, '\n');
                 if (ptr == end)
@@ -2074,6 +2077,9 @@ SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
             TRACE(("|%p|%p|SEARCH\n", pattern, ptr));
             state->start = state->ptr = ptr;
             status = SRE(match)(state, pattern, 0);
+            if (status != 0) {
+                return status;
+            }
         }
     }
 
