@@ -920,6 +920,22 @@ class UTF8Test(ReadTest, unittest.TestCase):
                             (raw + bad + b'abcdefgh').decode()
                         self.assertEqual(exc.exception.start, len(raw))
 
+    def test_utf8_after_three_byte_run(self):
+        for length in range(1, 17):
+            prefix = '語' * length
+            for separator in ('x', 'é', '🐏', '👩\u200d👩\u200d👧\u200d👦'):
+                text = prefix + separator + prefix
+                data = text.encode()
+                with self.subTest(length=length, separator=separator):
+                    self.assertEqual(data.decode(), text)
+                    tail = data + b'\xe2\x82'
+                    self.assertEqual(codecs.utf_8_decode(tail, 'strict', False),
+                                     (text, len(data)))
+                    with self.assertRaises(UnicodeDecodeError) as exc:
+                        (tail + b'xrest').decode()
+                    self.assertEqual((exc.exception.start, exc.exception.end),
+                                     (len(data), len(data) + 2))
+
     def test_utf8_mixed_runs(self):
         # The first non-ASCII byte can be anywhere in a 16-byte block.
         chars = '\U00010000\u0800\ud7ff\ue000\uffff\U0010ffff'

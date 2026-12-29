@@ -178,25 +178,34 @@ STRINGLIB(utf8_decode)(const char **inptr, const char *end,
                 }
             }
 #if SIZEOF_VOID_P == 8
-            /* Two three-byte sequences occupy separate 24-bit fields. */
-            if (end - s >= 8) {
-                uint64_t bytes;
-                memcpy(&bytes, s, sizeof(bytes));
-                if ((bytes & 0xc0c0f0c0c0f0ULL) == 0x8080e08080e0ULL) {
+            /* The fourth byte must start another three-byte character. */
+            if ((word >> 28) == 0xe) {
+                /* Stay in a run of three-byte characters. Each 64-bit
+                   load contains two complete, separate 24-bit fields. */
+                const char *start = s;
+                while (end - s >= 8) {
+                    uint64_t bytes;
+                    memcpy(&bytes, s, sizeof(bytes));
+                    if ((bytes & 0xc0c0f0c0c0f0ULL) != 0x8080e08080e0ULL) {
+                        break;
+                    }
                     uint64_t pair = ((bytes & 0x00000f00000fULL) << 12)
                                   | ((bytes & 0x003f00003f00ULL) >> 2)
                                   | ((bytes & 0x3f00003f0000ULL) >> 16);
                     Py_UCS2 a = (Py_UCS2)pair;
                     Py_UCS2 b = (Py_UCS2)(pair >> 24);
-                    if (a >= 0x800 && b >= 0x800 &&
-                        !Py_UNICODE_IS_SURROGATE(a) &&
-                        !Py_UNICODE_IS_SURROGATE(b))
+                    if (a < 0x800 || b < 0x800 ||
+                        Py_UNICODE_IS_SURROGATE(a) ||
+                        Py_UNICODE_IS_SURROGATE(b))
                     {
-                        *p++ = a;
-                        *p++ = b;
-                        s += 6;
-                        continue;
+                        break;
                     }
+                    *p++ = a;
+                    *p++ = b;
+                    s += 6;
+                }
+                if (s != start) {
+                    continue;
                 }
             }
 #endif
