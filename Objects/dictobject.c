@@ -1261,6 +1261,48 @@ unicodekeys_lookup_generic(PyDictObject *mp, PyDictKeysObject* dk, PyObject *key
     return do_lookup(mp, dk, key, hash, NULL, compare_unicode_generic);
 }
 
+#if defined(__SSE2__) && SIZEOF_VOID_P == 8 && !defined(Py_GIL_DISABLED)
+#  include <emmintrin.h>
+
+/* Only used after an identity miss and a full hash match. For short
+ * compact ASCII strings, two fixed-size comparisons cover the entire
+ * string. The blocks may overlap but neither goes beyond the data.
+ */
+static inline int
+dict_unicode_eq(PyObject *stored, PyObject *key)
+{
+    if (!PyUnicode_IS_COMPACT_ASCII(stored) || !PyUnicode_IS_COMPACT_ASCII(key)) {
+        return unicode_eq(stored, key);
+    }
+    Py_ssize_t len = PyUnicode_GET_LENGTH(stored);
+    if (len != PyUnicode_GET_LENGTH(key)) {
+        return 0;
+    }
+    const char *a = (const char *)(_PyASCIIObject_CAST(stored) + 1);
+    const char *b = (const char *)(_PyASCIIObject_CAST(key) + 1);
+    if (16 <= len && len <= 32) {
+        __m128i first = _mm_cmpeq_epi8(
+            _mm_loadu_si128((const __m128i *)a),
+            _mm_loadu_si128((const __m128i *)b));
+        __m128i last = _mm_cmpeq_epi8(
+            _mm_loadu_si128((const __m128i *)(a + len - 16)),
+            _mm_loadu_si128((const __m128i *)(b + len - 16)));
+        return _mm_movemask_epi8(_mm_and_si128(first, last)) == 0xffff;
+    }
+    if (8 <= len && len < 16) {
+        return memcmp(a, b, 8) == 0 &&
+               memcmp(a + len - 8, b + len - 8, 8) == 0;
+    }
+    if (4 <= len && len < 8) {
+        return memcmp(a, b, 4) == 0 &&
+               memcmp(a + len - 4, b + len - 4, 4) == 0;
+    }
+    return memcmp(a, b, len) == 0;
+}
+#else
+#  define dict_unicode_eq unicode_eq
+#endif
+
 static inline int
 compare_unicode_unicode(PyDictObject *mp, PyDictKeysObject *dk,
                         void *ep0, Py_ssize_t ix, PyObject *key, Py_hash_t hash)
@@ -1270,7 +1312,7 @@ compare_unicode_unicode(PyDictObject *mp, PyDictKeysObject *dk,
     assert(ep_key != NULL);
     assert(PyUnicode_CheckExact(ep_key));
     if (ep_key == key ||
-            (unicode_get_hash(ep_key) == hash && unicode_eq(ep_key, key))) {
+            (unicode_get_hash(ep_key) == hash && dict_unicode_eq(ep_key, key))) {
         return 1;
     }
     return 0;

@@ -51,6 +51,24 @@ class DictTest(unittest.TestCase):
         self.assertTrue(all(k in other for k in keys[:-1]))
         self.assertIn(keys[-1], d)
 
+    def test_lookup_equal_distinct_string_keys(self):
+        for size in (2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 20, 31, 32, 33, 129):
+            for suffix in ('x', '\0', 'é', '漢', '🐍'):
+                with self.subTest(size=size, suffix=suffix):
+                    key = 'a' * (size - 1) + suffix
+                    equal = (' ' + key)[1:]
+                    different = key[:-1] + 'z'
+                    self.assertIsNot(key, equal)
+                    d = {key: 1}
+                    self.assertIn(key, d)
+                    self.assertIn(equal, d)
+                    self.assertNotIn(different, d)
+                    self.assertEqual(d[equal], 1)
+                    d[equal] = 2
+                    self.assertEqual(list(d), [key])
+                    self.assertIs(next(iter(d)), key)
+                    self.assertEqual(d[key], 2)
+
     def test_membership_after_key_layout_change(self):
         class Key:
             def __hash__(self):
