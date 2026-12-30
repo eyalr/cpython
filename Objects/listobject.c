@@ -3312,6 +3312,10 @@ unsafe_compact_int_tuple_compare(PyObject *v, PyObject *w, MergeState *ms)
      (defined(__GNUC__) || defined(__clang__))))
 #define LISTSORT_COMPACT_INT
 #include "list_sort_compact_int.h"
+#if SIZEOF_DOUBLE == 8 && DBL_MANT_DIG == 53 && defined(DOUBLE_IS_LITTLE_ENDIAN_IEEE754)
+#define LISTSORT_PREFIX
+#include "list_sort_prefix.h"
+#endif
 #endif
 
 /* An adaptive, stable, natural mergesort.  See listsort.txt.
@@ -3535,6 +3539,13 @@ list_sort_impl(PyListObject *self, PyObject *keyfunc, int reverse)
     }
     /* End of pre-sort check: ms is now set properly! */
 
+#ifdef LISTSORT_PREFIX
+    if (saved_ob_size >= 4096 &&
+        prefix_sort(self, &lo, saved_ob_size, &ms, reverse)) {
+        reverse = 0;
+        goto succeed;
+    }
+#endif
     nremaining = saved_ob_size;
     if (nremaining < 2)
         goto succeed;

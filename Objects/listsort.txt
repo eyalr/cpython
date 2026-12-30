@@ -963,3 +963,35 @@ def chew(n, show=False):
 
 for n in range(2_000_001):
     chew(n)
+Packed runs
+-----------
+On supported 64-bit builds the pre-sort check can hand large, homogeneous
+inputs to a packed sorter. To follow the algorithm, start at packed_powersort
+in list_sort_compact_int.h. next_packed_run returns the length of a sorted
+run. Each pair of binary power bits gives one level of a four-way merge
+tree. When a shallower boundary arrives, we merge the neighboring runs
+at each completed level. The stack stores offsets and powers. Only the
+scan and merge kernels in list_sort_kernels.h need to know the vector width.
+
+A record has an unsigned 32-bit comparison key and a 32-bit payload.
+Compact integers fit exactly. For some other keys, list_sort_prefix.h
+can produce a prefix that never reverses a strict comparison. For example,
+"abc" and "abc\0" have the same zero-padded prefix, but both precede "abd".
+A stable pass over these prefixes brings all possible ties together.
+Sorting each tied group stably by its original keys finishes the job.
+For descending order we complement the prefixes and reverse the strict
+comparison within each group. Equal keys keep their original order.
+
+The prefix path accepts exact floats without NaNs, one-byte strings,
+and pairs or triples of exact compact integers. Arbitrary comparisons
+could call Python while detached value slots contain tokens, so checking
+every tuple field is essential. With a key function, payloads index the
+original keys and a parallel array of compressed value pointers. This
+allows tie resolution without calling the key function again.
+
+The scratch buffer holds ceil(n/4) records. The parallel array, when
+needed, costs four more bytes per item. Sampling avoids packing long runs
+and many low-cardinality inputs. A failed pack restores the original order.
+For a large tie group, the ordinary sorter takes over. With separate keys
+we restore the original pairing first. Without separate keys the partially
+sorted array is safe because no equal items have crossed.

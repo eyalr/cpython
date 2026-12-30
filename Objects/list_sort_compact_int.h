@@ -1,16 +1,9 @@
-/* Stable four-way Powersort for exact compact integers.
+/* Stable four-way Powersort for packed keys.
  *
  * This file is included by listobject.c on x86-64 and AArch64.
  * Replacing detached pointer slots with tokens requires that no lock-free
  * list reader can still hold the old array.
  */
-#if defined(__x86_64__)
-#include <immintrin.h>
-
-#define COMPACT_AVX512 __attribute__((target("avx512f,popcnt")))
-#define COMPACT_AVX2 __attribute__((target("avx2,popcnt")))
-#endif
-
 /* Two 32-bit words packed into an unsigned 64-bit value: the transformed key
  * in the high word and the encoded value pointer in the low word.
  * Byte copies allow use of the detached pointer array as the token buffer.
@@ -62,53 +55,6 @@ compact_int_reverse(CompactIntRecord *first, CompactIntRecord *last)
         compact_int_store(last, token);
     }
 }
-
-#if defined(__x86_64__)
-static inline COMPACT_AVX512 __m512i
-compact_int_load8(const CompactIntRecord *record)
-{
-    __m512i tokens;
-    memcpy(&tokens, record, sizeof(tokens));
-    return tokens;
-}
-
-static inline COMPACT_AVX2 __m256i
-compact_int_load4(const CompactIntRecord *record)
-{
-    __m256i tokens;
-    memcpy(&tokens, record, sizeof(tokens));
-    return tokens;
-}
-
-static COMPACT_AVX512 size_t
-compact_int_scan8(const CompactIntRecord *records, size_t end, size_t size)
-{
-    for (; end + 8 <= size; end += 8) {
-        __m512i prev = _mm512_srli_epi64(compact_int_load8(records + end - 1), 32);
-        __m512i next = _mm512_srli_epi64(compact_int_load8(records + end), 32);
-        unsigned drops = _mm512_cmpgt_epu64_mask(prev, next);
-        if (drops) {
-            return end + __builtin_ctz(drops);
-        }
-    }
-    return end;
-}
-
-static COMPACT_AVX2 size_t
-compact_int_scan4(const CompactIntRecord *records, size_t end, size_t size)
-{
-    for (; end + 4 <= size; end += 4) {
-        __m256i prev = _mm256_srli_epi64(compact_int_load4(records + end - 1), 32);
-        __m256i next = _mm256_srli_epi64(compact_int_load4(records + end), 32);
-        __m256i signs = _mm256_cmpgt_epi64(prev, next);
-        unsigned drops = _mm256_movemask_pd(_mm256_castsi256_pd(signs));
-        if (drops) {
-            return end + __builtin_ctz(drops);
-        }
-    }
-    return end;
-}
-#endif
 
 static size_t
 compact_int_run(CompactIntRecord *records, size_t size, CompactIntScan scan)
@@ -213,127 +159,7 @@ compact_int_gallop(const CompactIntRecord *records, size_t length,
     return lo;
 }
 
-#if defined(__x86_64__)
-/* Eight records from each sorted run are enough to choose the first or last
- * eight of their union. Add temporary slot numbers to break key ties in
- * memory order. Reversing one input makes the selected minima or maxima
- * bitonic, so three compare-exchange stages order them. Slot numbers then
- * gather the original tokens without altering their payload.
- */
-static inline COMPACT_AVX512 __attribute__((always_inline)) unsigned
-compact_int_window8(CompactIntRecord *out, const CompactIntRecord *left,
-                   const CompactIntRecord *right, bool back)
-{
-    __m512i l = compact_int_load8(left);
-    __m512i r = compact_int_load8(right);
-    __m512i slots = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
-    __m512i reverse = _mm512_set_epi64(0, 1, 2, 3, 4, 5, 6, 7);
-    __m512i mask = _mm512_set1_epi64(-16);
-    __m512i x = _mm512_or_si512(
-        _mm512_and_si512(_mm512_srli_epi64(l, 28), mask), slots);
-    __m512i y = _mm512_or_si512(
-        _mm512_and_si512(_mm512_srli_epi64(r, 28), mask),
-        _mm512_add_epi64(slots, _mm512_set1_epi64(8)));
-    y = _mm512_permutexvar_epi64(reverse, y);
-    unsigned left_first = _mm512_cmplt_epu64_mask(x, y);
-    if (left_first != 0 && left_first != 255) {
-        __m512i chosen = back ? _mm512_max_epu64(x, y)
-                              : _mm512_min_epu64(x, y);
-        __m512i other = _mm512_shuffle_i64x2(chosen, chosen, 0x4e);
-        chosen = _mm512_mask_max_epu64(_mm512_min_epu64(chosen, other),
-                                      0xf0, chosen, other);
-        other = _mm512_shuffle_i64x2(chosen, chosen, 0xb1);
-        chosen = _mm512_mask_max_epu64(_mm512_min_epu64(chosen, other),
-                                      0xcc, chosen, other);
-        other = _mm512_shuffle_epi32(chosen, 0x4e);
-        chosen = _mm512_mask_max_epu64(_mm512_min_epu64(chosen, other),
-                                      0xaa, chosen, other);
-        __m512i output = _mm512_permutex2var_epi64(l, chosen, r);
-        memcpy(out, &output, sizeof(output));
-    }
-    return __builtin_popcount(back ? 255 ^ left_first : left_first);
-}
-
-/* AVX2 uses the same window construction with four lanes. The tagged
- * keys fit in 34 bits, so signed 64-bit comparisons give the same order.
- */
-static inline COMPACT_AVX2 __attribute__((always_inline)) unsigned
-compact_int_window4(CompactIntRecord *out, const CompactIntRecord *left,
-                    const CompactIntRecord *right, bool back)
-{
-    __m256i l = compact_int_load4(left);
-    __m256i r = compact_int_load4(right);
-    __m256i mask = _mm256_set1_epi64x(-8);
-    __m256i x = _mm256_or_si256(
-        _mm256_and_si256(_mm256_srli_epi64(l, 29), mask),
-        _mm256_set_epi64x(3, 2, 1, 0));
-    __m256i y = _mm256_or_si256(
-        _mm256_and_si256(_mm256_srli_epi64(r, 29), mask),
-        _mm256_set_epi64x(7, 6, 5, 4));
-    y = _mm256_permute4x64_epi64(y, 0x1b);
-    __m256i left_first = _mm256_cmpgt_epi64(y, x);
-    unsigned selected = _mm256_movemask_pd(_mm256_castsi256_pd(left_first));
-    if (selected != 0 && selected != 15) {
-        __m256i chosen = back ? _mm256_blendv_epi8(x, y, left_first)
-                              : _mm256_blendv_epi8(y, x, left_first);
-        __m256i other = _mm256_permute4x64_epi64(chosen, 0x4e);
-        __m256i swap = _mm256_xor_si256(_mm256_cmpgt_epi64(chosen, other),
-                                      _mm256_set_epi64x(-1, -1, 0, 0));
-        chosen = _mm256_blendv_epi8(chosen, other, swap);
-        other = _mm256_permute4x64_epi64(chosen, 0xb1);
-        swap = _mm256_xor_si256(_mm256_cmpgt_epi64(chosen, other),
-                              _mm256_set_epi64x(-1, 0, -1, 0));
-        chosen = _mm256_blendv_epi8(chosen, other, swap);
-
-        /* Map each 64-bit slot to two 32-bit lane indices. The low two
-           slot bits index within a source, and bit two chooses a source. */
-        __m256i indices = _mm256_shuffle_epi32(chosen, 0xa0);
-        indices = _mm256_add_epi32(_mm256_slli_epi32(indices, 1),
-                                   _mm256_set1_epi64x(INT64_C(1) << 32));
-        l = _mm256_permutevar8x32_epi32(l, indices);
-        r = _mm256_permutevar8x32_epi32(r, indices);
-        __m256i source = _mm256_slli_epi64(chosen, 61);
-        __m256d output = _mm256_blendv_pd(_mm256_castsi256_pd(l),
-                                         _mm256_castsi256_pd(r),
-                                         _mm256_castsi256_pd(source));
-        memcpy(out, &output, sizeof(output));
-    }
-    return __builtin_popcount(back ? 15 ^ selected : selected);
-}
-
-#define COMPACT_MERGE_TARGET COMPACT_AVX512
-#define COMPACT_MERGE_WIDTH 8
-#define COMPACT_MERGE_WINDOW compact_int_window8
-#define COMPACT_MERGE_INLINE compact_int_merge_inline8
-#define COMPACT_MERGE_KERNEL compact_int_merge8
-#include "list_sort_compact_int_merge.h"
-#undef COMPACT_MERGE_KERNEL
-#undef COMPACT_MERGE_INLINE
-#undef COMPACT_MERGE_WINDOW
-#undef COMPACT_MERGE_WIDTH
-#undef COMPACT_MERGE_TARGET
-
-#define COMPACT_MERGE_TARGET COMPACT_AVX2
-#define COMPACT_MERGE_WIDTH 4
-#define COMPACT_MERGE_WINDOW compact_int_window4
-#define COMPACT_MERGE_INLINE compact_int_merge_inline4
-#define COMPACT_MERGE_KERNEL compact_int_merge4
-#include "list_sort_compact_int_merge.h"
-#undef COMPACT_MERGE_KERNEL
-#undef COMPACT_MERGE_INLINE
-#undef COMPACT_MERGE_WINDOW
-#undef COMPACT_MERGE_WIDTH
-#undef COMPACT_MERGE_TARGET
-
-static const CompactIntKernels compact_int_avx512 = {
-    compact_int_merge8, compact_int_scan8
-};
-static const CompactIntKernels compact_int_avx2 = {
-    compact_int_merge4, compact_int_scan4
-};
-#else
-#include "list_sort_compact_int_aarch64.h"
-#endif
+#include "list_sort_kernels.h"
 
 static void
 compact_int_binary_merge(CompactIntRecord *records, size_t middle, size_t end,
@@ -483,22 +309,28 @@ compact_int_collapse(CompactIntRecord *records, CompactIntPending *pending,
     return first;
 }
 
+/* The scheduler sees only normalized runs and their boundaries. */
+static inline size_t
+next_packed_run(CompactIntRecord *records, size_t size, CompactIntScan scan)
+{
+    size_t run = compact_int_run(records, size, scan);
+    return compact_int_extend_run(records, size, run);
+}
+
 static void
-compact_int_powersort(CompactIntRecord *records, size_t size,
-                      CompactIntRecord *scratch, size_t capacity,
-                      const CompactIntKernels *kernels)
+packed_powersort(CompactIntRecord *records, size_t size,
+                 CompactIntRecord *scratch, size_t capacity,
+                 const CompactIntKernels *kernels)
 {
     /* Three boundaries can share any one base-four level. */
     CompactIntPending pending[3 * (MAX_MERGE_PENDING / 2)];
     int height = 0;
     size_t first = 0;
-    size_t middle = compact_int_extend_run(
-        records, size, compact_int_run(records, size, kernels->scan));
+    size_t middle = next_packed_run(records, size, kernels->scan);
     while (middle < size) {
         CompactIntRecord *next = records + middle;
         size_t remaining = size - middle;
-        size_t run = compact_int_extend_run(
-            next, remaining, compact_int_run(next, remaining, kernels->scan));
+        size_t run = next_packed_run(next, remaining, kernels->scan);
         /* A base-four midpoint digit occupies two binary positions. */
         int power = (powerloop(first, middle - first, run, size) + 1) / 2;
         while (height && pending[height - 1].power > power) {
@@ -532,6 +364,36 @@ compact_int_items_are_private(PyListObject *self)
 #endif
 }
 
+/* One bit selects a 16 GiB window and 31 bits hold an aligned offset.
+ * A failed pack must restore the prefix before the usual sort can run. */
+#define POINTER_WINDOW_MASK ((UINT64_C(1) << 34) - 1)
+
+static inline bool
+pack_pointer(uintptr_t base[2], PyObject *value, uint32_t *payload)
+{
+    uintptr_t addr = (uintptr_t)value;
+    uintptr_t high = addr & ~POINTER_WINDOW_MASK;
+    if ((addr & 7) != 0) {
+        return false;
+    }
+    if (high != base[0] && high != base[1]) {
+        if (base[0] != base[1]) {
+            return false;
+        }
+        base[1] = high;
+    }
+    uint32_t window = high != base[0];
+    *payload = (window << 31) | ((addr & POINTER_WINDOW_MASK) >> 3);
+    return true;
+}
+
+static inline PyObject *
+unpack_pointer(const uintptr_t base[2], uint32_t payload)
+{
+    uintptr_t addr = base[payload >> 31] | ((uintptr_t)(payload & INT32_MAX) << 3);
+    return (PyObject *)addr;
+}
+
 /* Returns true after permuting the list values. The key references, if
  * present, remain owned by the caller.
  */
@@ -544,25 +406,10 @@ compact_int_sort(PyListObject *self, const sortslice *slice, size_t size,
         return false;
     }
 
-    const CompactIntKernels *kernels;
-#if defined(__x86_64__)
-    if (!__builtin_cpu_supports("popcnt")) {
+    const CompactIntKernels *kernels = compact_int_kernels();
+    if (kernels == NULL) {
         return false;
     }
-    if (__builtin_cpu_supports("avx512f")) {
-        kernels = &compact_int_avx512;
-    }
-    else if (__builtin_cpu_supports("avx2")) {
-        kernels = &compact_int_avx2;
-    }
-    else {
-        return false;
-    }
-#elif defined(__ARM_FEATURE_SVE)
-    kernels = &compact_int_sve;
-#else
-    kernels = &compact_int_neon;
-#endif
 
     /* Widely separated samples catch overlapping runs. Neighboring
        samples also find disorder within otherwise ordered groups. */
@@ -623,11 +470,7 @@ compact_int_sort(PyListObject *self, const sortslice *slice, size_t size,
         return false;
     }
 
-    /* One bit selects a 16 GiB window and 31 bits hold an aligned
-       offset. On an unrepresentable pointer, decode the packed prefix
-       in its original order before falling back to the ordinary sort. */
-    const uintptr_t window_mask = (UINT64_C(1) << 34) - 1;
-    uintptr_t first = (uintptr_t)values[0] & ~window_mask;
+    uintptr_t first = (uintptr_t)values[0] & ~POINTER_WINDOW_MASK;
     uintptr_t base[2] = {first, first};
     CompactIntRecord *records = (CompactIntRecord *)values;
     /* Runs of identical unkeyed pointers can reuse the entire token. */
@@ -640,24 +483,16 @@ compact_int_sort(PyListObject *self, const sortslice *slice, size_t size,
     bool reuse = repeats >= 8;
     size_t packed;
     for (packed = 0; packed < size; ++packed) {
-        uintptr_t addr = (uintptr_t)values[packed];
-        uintptr_t high = addr & ~window_mask;
-        if ((addr & 7) != 0) {
+        PyObject *value = values[packed];
+        uint32_t payload;
+        if (!pack_pointer(base, value, &payload)) {
             break;
         }
-        if (high != base[0] && high != base[1]) {
-            if (base[0] != base[1]) {
-                break;
-            }
-            base[1] = high;
-        }
         uint64_t key = compact_int_object_key(slice->keys[packed]) ^ transform;
-        uint32_t window = high != base[0];
-        uint32_t payload = (window << 31) | ((addr & window_mask) >> 3);
         uint64_t token = (key << 32) | payload;
         compact_int_store(records + packed, token);
         if (reuse) {
-            while (packed + 1 < size && values[packed + 1] == (PyObject *)addr) {
+            while (packed + 1 < size && values[packed + 1] == value) {
                 ++packed;
                 compact_int_store(records + packed, token);
             }
@@ -665,7 +500,7 @@ compact_int_sort(PyListObject *self, const sortslice *slice, size_t size,
     }
 
     if (packed == size) {
-        compact_int_powersort(records, size, scratch, capacity, kernels);
+        packed_powersort(records, size, scratch, capacity, kernels);
     }
 
 #if defined(__clang__) && defined(__ARM_FEATURE_SVE)
@@ -674,13 +509,8 @@ compact_int_sort(PyListObject *self, const sortslice *slice, size_t size,
 #endif
     for (size_t i = 0; i < packed; ++i) {
         uint32_t payload = (uint32_t)compact_int_load(records + i);
-        uintptr_t addr = base[payload >> 31] |
-                         ((uintptr_t)(payload & INT32_MAX) << 3);
-        values[i] = (PyObject *)addr;
+        values[i] = unpack_pointer(base, payload);
     }
     PyMem_Free(scratch);
     return packed == size;
 }
-
-#undef COMPACT_AVX2
-#undef COMPACT_AVX512

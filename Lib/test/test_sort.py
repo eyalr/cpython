@@ -306,6 +306,90 @@ class TestCompactIntSort(unittest.TestCase):
         self.assertEqual(values, original)
 
 
+class TestLargeKeySort(unittest.TestCase):
+    def check_key_order(self, keys):
+        indices = range(len(keys))
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                # Wrap the keys to use the general comparison sort.
+                order = sorted(indices, key=lambda i: (keys[i],),
+                               reverse=reverse)
+                actual = sorted(keys, reverse=reverse)
+                self.assertEqual(list(map(id, actual)),
+                                 [id(keys[i]) for i in order])
+                self.assertEqual(sorted(indices, key=keys.__getitem__,
+                                        reverse=reverse), order)
+
+    def test_float_keys(self):
+        rng = random.Random(342)
+        keys = [rng.uniform(-1e200, 1e200) for _ in range(4097)]
+        keys[32:40] = [float("-inf"), float("inf"), -5e-324, 5e-324,
+                       0.0, -0.0, float("0.0"), float("-0.0")]
+        self.check_key_order(keys)
+
+    def test_float_nan_keys(self):
+        rng = random.Random(354)
+        keys = [rng.uniform(-1e200, 1e200) for _ in range(4097)]
+        keys[-2] = float("nan")
+        keys[-1] = -float("nan")
+        self.check_key_order(keys)
+
+    def test_latin1_keys(self):
+        rng = random.Random(365)
+        keys = [rng.randbytes(8) for _ in range(4097)]
+        # Include zero-padded prefix collisions, unequal long suffixes,
+        # and equal strings that are separate objects.
+        keys[32:48] = [b"", b"\x00", b"\xff", b"\x80a", b"\xffa",
+                       b"abc", b"abc\x00", b"abc\x00\x00",
+                       b"abcdefgh", b"abcdefgh\x00", b"abcdefgh\xff",
+                       b"abcdefgh", b"abc\x00", b"abcdefgh\xff",
+                       b"a\x00b", b"a\x00b\x00"]
+        self.check_key_order([key.decode("latin-1") for key in keys])
+
+    def test_tuple_keys(self):
+        rng = random.Random(376)
+        limit = (1 << sys.int_info.bits_per_digit) - 1
+        keys = [(rng.randrange(-limit, limit + 1), rng.randrange(-10, 11))
+                for _ in range(4097)]
+        keys[16:18] = [(-limit, -limit), (limit, limit)]
+        keys[32:48] = [(400, second)
+                       for second in (0, limit, 1, -1, 1, 0, -limit, 0) * 2]
+        self.check_key_order(keys)
+
+        # A late key with different length still uses tuple ordering.
+        keys[-1] = (400,)
+        self.check_key_order(keys)
+
+    def test_large_prefix_bucket(self):
+        # A large group may trigger fallback after the prefix merge.
+        rng = random.Random(388)
+        keys = [f"{rng.getrandbits(64):016x}" for _ in range(4097)]
+        keys[101:166] = [f"abcd{i % 7}" for i in range(65)]
+        self.check_key_order(keys)
+
+    def test_small_integer_fields(self):
+        rng = random.Random(389)
+        keys = [(rng.randrange(-32, 32), rng.randrange(-64, 64),
+                 rng.randrange(-2**20, 2**20)) for _ in range(4097)]
+        self.check_key_order(keys)
+        self.check_key_order([key[:2] for key in keys])
+
+    def test_tuple_suffix_comparison_error(self):
+        class Fails:
+            def __lt__(self, other):
+                raise TypeError("suffix comparison")
+
+        rng = random.Random(387)
+        keys = [(i, 0) for i in rng.sample(range(4095), 4095)]
+        keys.extend([(4095, Fails()), (4095, Fails())])
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                actual = keys.copy()
+                with self.assertRaisesRegex(TypeError, "suffix comparison"):
+                    actual.sort(reverse=reverse)
+                self.assertCountEqual(map(id, actual), map(id, keys))
+
+
 class TestBugs(unittest.TestCase):
 
     def test_bug453523(self):
