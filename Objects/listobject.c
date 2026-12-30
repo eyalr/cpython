@@ -2164,6 +2164,8 @@ compact_int_insertion_sort(const sortslice *ss, Py_ssize_t n, Py_ssize_t ok)
 }
 
 static int unsafe_long_compare(PyObject *, PyObject *, MergeState *);
+static int unsafe_latin_compare(PyObject *, PyObject *, MergeState *);
+static int unsafe_latin_prefix_compare(PyObject *, PyObject *, MergeState *);
 
 static void
 sortslice_reverse(sortslice *s, Py_ssize_t n)
@@ -2221,6 +2223,16 @@ count_run(MergeState *ms, sortslice *slo, Py_ssize_t nremaining)
             if (next < prev)
                 break;
             prev = next;
+        }
+    }
+    else if (ms->key_compare == unsafe_latin_prefix_compare ||
+             ms->key_compare == unsafe_latin_compare) {
+        /* Neighboring strings in a natural run often share the first
+           word. Compare the whole common length just once. */
+        for (n = 1; n < nremaining; ++n) {
+            if (unsafe_latin_compare(lo[n], lo[n - 1], ms)) {
+                break;
+            }
         }
     }
     else {

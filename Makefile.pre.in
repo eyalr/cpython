@@ -2157,6 +2157,7 @@ Objects/unicodeobject.o: $(srcdir)/Objects/unicodeobject.c $(UNICODE_DEPS)
 Objects/listobject.o: $(srcdir)/Objects/list_sort_compact_int.h \
                     $(srcdir)/Objects/list_sort_kernels.h \
                     $(srcdir)/Objects/list_sort_prefix.h \
+                    $(srcdir)/Objects/list_sort_string.h \
                     $(srcdir)/Objects/list_sort_compact_int_aarch64.h \
                     $(srcdir)/Objects/list_sort_compact_int_merge.h
 

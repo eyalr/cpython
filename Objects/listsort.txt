@@ -982,16 +982,40 @@ Sorting each tied group stably by its original keys finishes the job.
 For descending order we complement the prefixes and reverse the strict
 comparison within each group. Equal keys keep their original order.
 
-The prefix path accepts exact floats without NaNs, one-byte strings,
-and pairs or triples of exact compact integers. Arbitrary comparisons
-could call Python while detached value slots contain tokens, so checking
-every tuple field is essential. With a key function, payloads index the
-original keys and a parallel array of compressed value pointers. This
-allows tie resolution without calling the key function again.
+The prefix path accepts exact floats without NaNs and exact Unicode
+strings. For text, plan_strings samples the first 64 code points to look
+for a common prefix. Every key must match the skipped text, even when
+its internal representation uses a different character width. A failed
+check restores the input. The remaining word holds four 8-bit fields,
+two 16-bit fields, or a full code point and the high 11 bits of the next.
+When a character does not fit its sampled field width, it fills that field
+and all remaining bits with ones. This can introduce ties, but cannot
+move a larger character before a smaller one.
 
-The scratch buffer holds ceil(n/4) records. The parallel array, when
-needed, costs four more bytes per item. Sampling avoids packing long runs
-and many low-cardinality inputs. A failed pack restores the original order.
-For a large tie group, the ordinary sorter takes over. With separate keys
-we restore the original pairing first. Without separate keys the partially
-sorted array is safe because no equal items have crossed.
+Tuples can mix these types and exact integers across two to eight
+positions. For example, (name, size) uses a text prefix and compares
+sizes only when names tie. Each position must have a consistent type
+when present. The pre-sort scan checked the first field. Packing checks
+all remaining fields so no comparison can invoke Python while the list
+contains tokens. An integer first field must fit a signed 32-bit word.
+If both leading fields fit signed 16-bit integers, one word orders both.
+Other shapes and arbitrary comparisons retain the usual sort.
+
+With a key function, payloads index the original keys and a parallel
+array of compressed value pointers. This allows tie resolution without
+calling the key function again. Scratch holds ceil(n/4) records. The
+parallel array, when needed, costs four more bytes per item. Sampling
+avoids packing long runs and many low-cardinality inputs.
+
+A directory can share more text than the collection of paths containing
+it. For text groups of 256 or more records we can plan a new prefix and
+repeat the packed sort, at most twice more. If a sampled prefix fails
+verification, we can still sort the group by full comparison. The
+payloads remain valid even when a prefix word has been replaced.
+
+Within a prefix group, sort_ties uses stable insertion for up to 16
+records and stable merging for larger groups. The left half fits in the
+same scratch buffer used for the prefix sort. If it would not fit, the
+ordinary sorter takes over. With separate keys we restore the original
+pairing first. Without separate keys the partial permutation is safe
+because no equal items have crossed.

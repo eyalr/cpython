@@ -360,8 +360,105 @@ class TestLargeKeySort(unittest.TestCase):
         keys[-1] = (400,)
         self.check_key_order(keys)
 
+    def test_common_unicode_prefix(self):
+        rng = random.Random(396)
+        prefix = "目录/🌍/" + "p" * 32
+        keys = [prefix + rng.choice("αβγδ") + str(rng.randrange(400))
+                for _ in range(8193)]
+        self.check_key_order(keys)
+        # Disagree at an unsampled position after other values were packed.
+        keys[-6] = "different"
+        self.check_key_order(keys)
+
+    def test_shared_directory_names(self):
+        rng = random.Random(398)
+        # Long independent roots require fresh prefixes within a tie.
+        keys = [f"/data/{i % 8:04}/地名/{rng.randrange(300):04}"
+                for i in range(8193)]
+        rng.shuffle(keys)
+        self.check_key_order(keys)
+        self.check_key_order([(x, i % 4) for i, x in enumerate(keys)])
+
+    def test_mixed_catalog_records(self):
+        rng = random.Random(397)
+        keys = [(str(rng.randrange(500)), i % 3, "Été", i % 4 / 2, i % 7)
+                for i in range(8193)]
+        self.check_key_order(keys)
+        self.check_key_order([(2**30 + rng.randrange(2000), key[0])
+                              for key in keys])
+
+    def test_mixed_width_unicode_keys(self):
+        rng = random.Random(391)
+        suffixes = ("", "\x00", "\xff", "\u0100", "\uffff", "\U00010000")
+        keys = [f"{rng.getrandbits(64):016x}" + rng.choice(suffixes)
+                for _ in range(4097)]
+        # Compare prefixes, embedded NULs, and code points on either
+        # side of each storage-width boundary.
+        keys[32:48] = [
+            "", "\x00", "\xff", "\u0100", "\uffff", "\U00010000",
+            "abcdef", "abcdef\x00", "abcdef\x00\x00", "abcdef\x00a",
+            "abcdef\x00\xff", "abcdef\x00\u0100", "abcdef\x00\uffff",
+            "abcdef\x00\U00010000", "abcdef\ud800", "abcdef\U0010ffff",
+        ]
+        keys[-4:] = [key.encode("utf-8").decode("utf-8") for key in (
+            "abcdef\x00\xff", "abcdef\x00\u0100",
+            "abcdef\x00\uffff", "abcdef\x00\U00010000",
+        )]
+        self.check_key_order(keys)
+
+    def test_mixed_tuple_fields(self):
+        rng = random.Random(392)
+        strings = ("a\x00", "a\xff", "a\u0100", "a\U00010000")
+        integers = (-2, 0, 1, 512)
+        floats = (-0.0, 0.0, -1.5, 1.5)
+        cases = ((str, strings, integers), (int, integers, floats),
+                 (float, floats, strings))
+        for make_first, seconds, thirds in cases:
+            with self.subTest(first_type=make_first):
+                keys = [
+                    (make_first(rng.randrange(1024)), rng.choice(seconds),
+                     rng.choice(thirds))
+                    for _ in range(4097)
+                ]
+                self.check_key_order(keys)
+                self.check_key_order([key[:2] for key in keys])
+
+    def test_mixed_tuple_nan_fallback(self):
+        rng = random.Random(394)
+        keys = [(rng.randrange(1024), "a\x00", rng.random())
+                for _ in range(4097)]
+        # A late NaN in a tied group must preserve the general
+        # comparison sort's behavior.
+        nan = float("nan")
+        keys[-5:] = [
+            (1024, "a\x00", 0.0),
+            (1024, "a\x00", nan),
+            (1024, "a\x00", nan),
+            (1024, "a\x00", float("nan")),
+            (1024, "a\x00", -0.0),
+        ]
+        self.check_key_order(keys)
+
+    def test_late_mixed_tuple_suffix_error_keyed(self):
+        class Fails(str):
+            def __lt__(self, other):
+                raise TypeError("suffix comparison")
+
+        rng = random.Random(393)
+        keys = [(float(i), "a\u0100", 0) for i in range(4095)]
+        rng.shuffle(keys)
+        keys.extend([(4095.0, Fails("a"), 0), (4095.0, Fails("b"), 0)])
+        items = [object() for _ in keys]
+        key_by_item = dict(zip(items, keys))
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                actual = items.copy()
+                with self.assertRaisesRegex(TypeError, "suffix comparison"):
+                    actual.sort(key=key_by_item.__getitem__, reverse=reverse)
+                self.assertCountEqual(map(id, actual), map(id, items))
+
     def test_large_prefix_bucket(self):
-        # A large group may trigger fallback after the prefix merge.
+        # A large group must retain its order on suffix ties.
         rng = random.Random(388)
         keys = [f"{rng.getrandbits(64):016x}" for _ in range(4097)]
         keys[101:166] = [f"abcd{i % 7}" for i in range(65)]
