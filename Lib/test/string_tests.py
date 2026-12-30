@@ -1132,11 +1132,16 @@ class BaseTest:
 
     def test_isdigit_across_block_boundaries(self):
         block_pair = '0' * 16 + '9' * 16
-        for length in (95, 96, 97, 127, 128, 129, 207, 208, 209):
+        for length in (7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 49,
+                       63, 64, 65, 79, 80, 81, 95, 96, 97, 127, 128, 129,
+                       207, 208, 209):
             digits = (block_pair * (length // len(block_pair) + 1))[:length]
             with self.subTest(length=length):
                 self.checkequal(True, digits, 'isdigit')
-                for pos in (63, 64, 79, 80, length - 1):
+                for pos in (0, 7, 8, 15, 16, 31, 32, 47, 48, 63, 64, 79, 80,
+                            length - 1):
+                    if pos >= length:
+                        continue
                     for char in '/:':
                         with self.subTest(pos=pos, char=char):
                             value = digits[:pos] + char + digits[pos+1:]

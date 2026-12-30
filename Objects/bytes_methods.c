@@ -159,6 +159,19 @@ ascii_all_class(const unsigned char *p, Py_ssize_t len, enum ascii_class cls)
     return ascii_all(tail) ? Py_True : Py_False;
 }
 
+/* Combine the first and last eight bytes of a short input. */
+static inline ascii_vector
+ascii_load_short(const unsigned char *first, const unsigned char *last)
+{
+#if defined(_Py_ASCII_SIMD_SSE2)
+    ascii_vector low = _mm_loadl_epi64((const __m128i *)first);
+    ascii_vector high = _mm_loadl_epi64((const __m128i *)last);
+    return _mm_unpacklo_epi64(low, high);
+#else
+    return vcombine_u8(vld1_u8(first), vld1_u8(last));
+#endif
+}
+
 /* XOR maps ASCII digits to [0, 9] and all other bytes outside that range. */
 static inline ascii_vector
 ascii_digit_offsets(const unsigned char *p)
@@ -350,32 +363,31 @@ _Py_bytes_isdigit(const char *cptr, Py_ssize_t len)
         }
         return ascii_all_digits_long(p, len);
     }
-    if (len == _Py_ASCII_SIMD_WIDTH) {
-        return ascii_digit_offsets_valid(ascii_digit_offsets(p)) ? Py_True : Py_False;
+    if (len >= _Py_ASCII_SIMD_WIDTH) {
+        const int width = _Py_ASCII_SIMD_WIDTH;
+        const unsigned char *last = p + len - width;
+        ascii_vector head = ascii_digit_offsets(p);
+        ascii_vector tail = ascii_digit_offsets(last);
+        /* At most four blocks fit between the two ends. */
+        if (len > 2 * width) {
+            head = ascii_max(head, ascii_digit_offsets(p + width));
+            for (p += 2 * width; p < last; p += width) {
+                tail = ascii_max(tail, ascii_digit_offsets(p));
+            }
+        }
+        return ascii_digit_offsets_valid(ascii_max(head, tail)) ? Py_True : Py_False;
+    }
+    if (len >= 8) {
+        /* The two overlapping halves cover 8 through 15 bytes. */
+        ascii_vector bytes = ascii_load_short(p, p + len - 8);
+        ascii_vector offsets = ascii_xor(bytes, ascii_splat('0'));
+        return ascii_digit_offsets_valid(offsets) ? Py_True : Py_False;
     }
 #endif
 
     if (len == 0 || *p < '0' || *p > '9') {
         Py_RETURN_FALSE;
     }
-
-#ifdef _Py_ASCII_SIMD_WIDTH
-    if (len >= 4 * _Py_ASCII_SIMD_WIDTH) {
-        /* Four blocks plus the overlapping tail cover up to 80 bytes.
-           Include the intervening block for lengths 81 through 95. */
-        const int width = _Py_ASCII_SIMD_WIDTH;
-        const unsigned char *last = p + len - width;
-        ascii_vector head = ascii_digit_max4(p);
-        ascii_vector tail = ascii_digit_offsets(last);
-        if (last > p + 4 * width) {
-            tail = ascii_max(tail, ascii_digit_offsets(p + 4 * width));
-        }
-        return ascii_digit_offsets_valid(ascii_max(head, tail)) ? Py_True : Py_False;
-    }
-    if (len >= _Py_ASCII_SIMD_WIDTH) {
-        return ascii_all_class(p, len, ASCII_DIGIT);
-    }
-#endif
 
     const unsigned char *e = p + len;
     for (p++; p < e; p++) {
