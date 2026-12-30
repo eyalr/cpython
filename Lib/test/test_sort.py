@@ -360,6 +360,15 @@ class TestLargeKeySort(unittest.TestCase):
         keys[-1] = (400,)
         self.check_key_order(keys)
 
+    def test_identifier_prefix_outliers(self):
+        rng = random.Random(401)
+        keys = [f"{rng.getrandbits(64):016x}" for _ in range(8193)]
+        # Unsampled keys can be short, wider, or outside the packed range.
+        for i in range(5):
+            for j, ch in enumerate(("", "\0", "'", "(", "{", "|", "é", "🌍")):
+                keys[1 + 8*i + j] = "a"*i + ch + ("xyz" if ch else "")
+        self.check_key_order(keys)
+
     def test_common_unicode_prefix(self):
         rng = random.Random(396)
         prefix = "目录/🌍/" + "p" * 32

@@ -3,6 +3,7 @@ typedef struct {
     int common_kind;
     Py_ssize_t common_length;
     int bits_per_char;
+    bool use_radix84;
 } StringPlan;
 
 static inline bool
@@ -37,6 +38,27 @@ string_prefix(PyObject *str, const StringPlan *plan, uint32_t *prefix)
        When a code point overflows its field, saturate the rest of the
        prefix so larger code points and their suffixes stay in order. */
     Py_ssize_t remaining = length - common;
+    if (plan->use_radix84) {
+        /* 84 is the largest radix whose fifth power fits in 32 bits.
+           The interval '(' through '{' includes digits and both ASCII
+           letter ranges. Outside it, round the entire suffix toward the
+           corresponding endpoint. Full comparisons resolve ties. */
+        uint32_t word = 0;
+        for (int i = 0; i < 5; i++) {
+            Py_UCS4 ch = i < length ? PyUnicode_READ(kind, data, i) : 0;
+            if (ch < '(' || ch > '{') {
+                uint32_t digit = ch < '(' ? 0 : 83;
+                for (; i < 5; i++) {
+                    word = word * 84 + digit;
+                }
+                break;
+            }
+            word = word * 84 + (ch - '(');
+        }
+        *prefix = word;
+        return true;
+    }
+
     if (plan->bits_per_char == 8) {
         Py_ssize_t count = Py_MIN(remaining, 4);
         uint32_t word = 0;
@@ -109,10 +131,21 @@ plan_strings(PyObject **keys, size_t size, bool tuples, StringPlan *plan)
 
     /* Use the narrowest fields supported by the sampled distinguishing
        characters. The canonical storage kind may reflect later characters. */
+    /* For dispersed identifiers, an extra character can avoid many
+       ties. Keep the ordinary byte path for short or shared prefixes. */
+    bool use_radix84 = !tuples && common == 0;
     int bits = 8;
     for (size_t i = 0;; i += Py_MIN(step, size - 1 - i)) {
         PyObject *str = tuples ? PyTuple_GET_ITEM(keys[i], 0) : keys[i];
         int kind = PyUnicode_KIND(str);
+        if (use_radix84) {
+            use_radix84 = (kind == PyUnicode_1BYTE_KIND &&
+                           PyUnicode_GET_LENGTH(str) >= 5);
+            for (int j = 0; use_radix84 && j < 5; j++) {
+                Py_UCS1 ch = PyUnicode_1BYTE_DATA(str)[j];
+                use_radix84 = ch >= '(' && ch <= '{';
+            }
+        }
         if (kind != PyUnicode_1BYTE_KIND) {
             const void *data = PyUnicode_DATA(str);
             Py_ssize_t count = Py_MIN(PyUnicode_GET_LENGTH(str) - common, 4);
@@ -136,6 +169,7 @@ plan_strings(PyObject **keys, size_t size, bool tuples, StringPlan *plan)
         .common_kind = reference_kind,
         .common_length = common,
         .bits_per_char = bits,
+        .use_radix84 = use_radix84,
     };
     return true;
 }

@@ -992,6 +992,12 @@ When a character does not fit its sampled field width, it fills that field
 and all remaining bits with ones. This can introduce ties, but cannot
 move a larger character before a smaller one.
 
+For strings without a shared prefix, if the first five characters of
+each sample fall between '(' and '{', we can fit five base-84 digits
+in the same word. This range covers ASCII letters and digits. When a
+character lies outside the range, round the whole remaining suffix down
+or up to the corresponding endpoint. Short strings round down.
+
 Tuples can mix these types and exact integers across two to eight
 positions. For example, (name, size) uses a text prefix and compares
 sizes only when names tie. Each position must have a consistent type
