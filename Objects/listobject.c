@@ -2164,6 +2164,7 @@ compact_int_insertion_sort(const sortslice *ss, Py_ssize_t n, Py_ssize_t ok)
 }
 
 static int unsafe_long_compare(PyObject *, PyObject *, MergeState *);
+static int unsafe_float_compare(PyObject *, PyObject *, MergeState *);
 static int unsafe_latin_compare(PyObject *, PyObject *, MergeState *);
 static int unsafe_latin_prefix_compare(PyObject *, PyObject *, MergeState *);
 
@@ -2222,6 +2223,16 @@ count_run(MergeState *ms, sortslice *slo, Py_ssize_t nremaining)
             intptr_t next = _PyLong_CompactValue((PyLongObject *)lo[n]);
             if (next < prev)
                 break;
+            prev = next;
+        }
+    }
+    else if (ms->key_compare == unsafe_float_compare) {
+        double prev = PyFloat_AS_DOUBLE(lo[0]);
+        for (n = 1; n < nremaining; ++n) {
+            double next = PyFloat_AS_DOUBLE(lo[n]);
+            if (next < prev) {
+                break;
+            }
             prev = next;
         }
     }
