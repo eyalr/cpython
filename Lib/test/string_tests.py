@@ -1130,6 +1130,18 @@ class BaseTest:
 
         self.checkraises(TypeError, 'abc', 'isdigit', 42)
 
+    def test_isdigit_across_block_boundaries(self):
+        block_pair = '0' * 16 + '9' * 16
+        for length in (95, 96, 97, 127, 128, 129, 207, 208, 209):
+            digits = (block_pair * (length // len(block_pair) + 1))[:length]
+            with self.subTest(length=length):
+                self.checkequal(True, digits, 'isdigit')
+                for pos in (63, 64, 79, 80, length - 1):
+                    for char in '/:':
+                        with self.subTest(pos=pos, char=char):
+                            value = digits[:pos] + char + digits[pos+1:]
+                            self.checkequal(False, value, 'isdigit')
+
     def test_title(self):
         self.checkequal(' Hello ', ' hello ', 'title')
         self.checkequal('Hello ', 'hello ', 'title')

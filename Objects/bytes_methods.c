@@ -34,6 +34,7 @@ ascii_range(ascii_vector bytes, unsigned char lo, unsigned char hi)
 
 #  define ascii_and _mm_and_si128
 #  define ascii_or _mm_or_si128
+#  define ascii_max _mm_max_epu8
 #  define ascii_xor _mm_xor_si128
 #  define ascii_eq _mm_cmpeq_epi8
 
@@ -50,6 +51,7 @@ typedef uint8x16_t ascii_vector;
 #  define ascii_load vld1q_u8
 #  define ascii_and vandq_u8
 #  define ascii_or vorrq_u8
+#  define ascii_max vmaxq_u8
 #  define ascii_xor veorq_u8
 #  define ascii_eq vceqq_u8
 
@@ -155,6 +157,67 @@ ascii_all_class(const unsigned char *p, Py_ssize_t len, enum ascii_class cls)
         Py_RETURN_TRUE;
     }
     return ascii_all(tail) ? Py_True : Py_False;
+}
+
+/* XOR maps ASCII digits to [0, 9] and all other bytes outside that range. */
+static inline ascii_vector
+ascii_digit_offsets(const unsigned char *p)
+{
+    return ascii_xor(ascii_load(p), ascii_splat('0'));
+}
+
+static inline int
+ascii_digit_offsets_valid(ascii_vector max_offsets)
+{
+#if defined(_Py_ASCII_SIMD_SSE2)
+    /* Set the high bit of each lane above 9, saturating to avoid wraparound. */
+    ascii_vector invalid = _mm_adds_epu8(max_offsets, ascii_splat(0x80 - 10));
+    return _mm_movemask_epi8(invalid) == 0;
+#else
+    return vmaxvq_u8(max_offsets) <= 9;
+#endif
+}
+
+static inline ascii_vector
+ascii_digit_max4(const unsigned char *p)
+{
+    const int width = _Py_ASCII_SIMD_WIDTH;
+    ascii_vector a = ascii_digit_offsets(p);
+    ascii_vector b = ascii_digit_offsets(p + width);
+    ascii_vector c = ascii_digit_offsets(p + 2 * width);
+    ascii_vector d = ascii_digit_offsets(p + 3 * width);
+    return ascii_max(ascii_max(a, b), ascii_max(c, d));
+}
+
+static inline PyObject *
+ascii_all_digits_long(const unsigned char *p, Py_ssize_t len)
+{
+    const int width = _Py_ASCII_SIMD_WIDTH;
+    const unsigned char *last = p + len - width;
+
+    /* Check one leading block together with the first four-block group.
+       Any invalid byte in this prefix takes the same exit. */
+    assert(len >= 6 * width);
+    ascii_vector head = ascii_max(ascii_digit_max4(p),
+                                  ascii_digit_offsets(p + 4 * width));
+    if (!ascii_digit_offsets_valid(head)) {
+        Py_RETURN_FALSE;
+    }
+    p += 5 * width;
+
+    /* Reduce four blocks in parallel before checking for invalid bytes. */
+    for (; last - p >= 3 * width; p += 4 * width) {
+        if (!ascii_digit_offsets_valid(ascii_digit_max4(p))) {
+            Py_RETURN_FALSE;
+        }
+    }
+
+    /* The final load may overlap the preceding block. */
+    ascii_vector tail = ascii_digit_offsets(last);
+    for (; p < last; p += width) {
+        tail = ascii_max(tail, ascii_digit_offsets(p));
+    }
+    return ascii_digit_offsets_valid(tail) ? Py_True : Py_False;
 }
 
 PyObject *
@@ -279,11 +342,36 @@ PyObject*
 _Py_bytes_isdigit(const char *cptr, Py_ssize_t len)
 {
     const unsigned char *p = (const unsigned char *)cptr;
+#ifdef _Py_ASCII_SIMD_WIDTH
+    if (len >= 6 * _Py_ASCII_SIMD_WIDTH) {
+        /* Reject a leading nondigit before loading five blocks. */
+        if (p[0] < '0' || p[0] > '9') {
+            Py_RETURN_FALSE;
+        }
+        return ascii_all_digits_long(p, len);
+    }
+    if (len == _Py_ASCII_SIMD_WIDTH) {
+        return ascii_digit_offsets_valid(ascii_digit_offsets(p)) ? Py_True : Py_False;
+    }
+#endif
+
     if (len == 0 || *p < '0' || *p > '9') {
         Py_RETURN_FALSE;
     }
 
 #ifdef _Py_ASCII_SIMD_WIDTH
+    if (len >= 4 * _Py_ASCII_SIMD_WIDTH) {
+        /* Four blocks plus the overlapping tail cover up to 80 bytes.
+           Include the intervening block for lengths 81 through 95. */
+        const int width = _Py_ASCII_SIMD_WIDTH;
+        const unsigned char *last = p + len - width;
+        ascii_vector head = ascii_digit_max4(p);
+        ascii_vector tail = ascii_digit_offsets(last);
+        if (last > p + 4 * width) {
+            tail = ascii_max(tail, ascii_digit_offsets(p + 4 * width));
+        }
+        return ascii_digit_offsets_valid(ascii_max(head, tail)) ? Py_True : Py_False;
+    }
     if (len >= _Py_ASCII_SIMD_WIDTH) {
         return ascii_all_class(p, len, ASCII_DIGIT);
     }
