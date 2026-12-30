@@ -1272,9 +1272,16 @@ unicodekeys_lookup_generic(PyDictObject *mp, PyDictKeysObject* dk, PyObject *key
 #if defined(__SSE2__) && SIZEOF_VOID_P == 8 && !defined(Py_GIL_DISABLED)
 #  include <emmintrin.h>
 
+static inline __m128i
+dict_ascii_cmp16(const char *a, const char *b)
+{
+    return _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)a),
+                         _mm_loadu_si128((const __m128i *)b));
+}
+
 /* Only used after an identity miss and a full hash match. For short
- * compact ASCII strings, two fixed-size comparisons cover the entire
- * string. The blocks may overlap but neither goes beyond the data.
+ * compact ASCII strings, fixed-size comparisons cover the entire string.
+ * The blocks may overlap but none goes beyond the data.
  */
 static inline int
 dict_unicode_eq(PyObject *stored, PyObject *key)
@@ -1303,13 +1310,16 @@ dict_unicode_eq(PyObject *stored, PyObject *key)
                memcmp(a + len - 8, b + len - 8, 8) == 0;
     }
     if (len <= 32) {
-        __m128i first = _mm_cmpeq_epi8(
-            _mm_loadu_si128((const __m128i *)a),
-            _mm_loadu_si128((const __m128i *)b));
-        __m128i last = _mm_cmpeq_epi8(
-            _mm_loadu_si128((const __m128i *)(a + len - 16)),
-            _mm_loadu_si128((const __m128i *)(b + len - 16)));
+        __m128i first = dict_ascii_cmp16(a, b);
+        __m128i last = dict_ascii_cmp16(a + len - 16, b + len - 16);
         return _mm_movemask_epi8(_mm_and_si128(first, last)) == 0xffff;
+    }
+    if (len <= 48) {
+        __m128i first = dict_ascii_cmp16(a, b);
+        __m128i middle = dict_ascii_cmp16(a + 16, b + 16);
+        __m128i last = dict_ascii_cmp16(a + len - 16, b + len - 16);
+        __m128i equal = _mm_and_si128(_mm_and_si128(first, middle), last);
+        return _mm_movemask_epi8(equal) == 0xffff;
     }
     return memcmp(a, b, len) == 0;
 }

@@ -52,7 +52,8 @@ class DictTest(unittest.TestCase):
         self.assertIn(keys[-1], d)
 
     def test_lookup_equal_distinct_string_keys(self):
-        for size in (2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 20, 31, 32, 33, 129):
+        for size in (2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 20, 31, 32, 33,
+                     47, 48, 49, 63, 64, 65, 129):
             for suffix in ('x', '\0', 'é', '漢', '🐍'):
                 with self.subTest(size=size, suffix=suffix):
                     key = 'a' * (size - 1) + suffix
@@ -62,6 +63,7 @@ class DictTest(unittest.TestCase):
                     d = {key: 1}
                     self.assertIn(key, d)
                     self.assertIn(equal, d)
+                    self.assertIn(equal, {0: 0, key: 1})
                     self.assertNotIn(different, d)
                     self.assertEqual(d[equal], 1)
                     d[equal] = 2
@@ -2103,6 +2105,23 @@ class CAPITest(unittest.TestCase):
         d = {k1: 1}
         self.assertEqual(dict_getitem_knownhash(d, k1, hash(k1)), 1)
         self.assertRaises(Exc, dict_getitem_knownhash, d, k2, hash(k2))
+
+    @support.cpython_only
+    def test_getitem_knownhash_distinct_ascii_keys(self):
+        _testinternalcapi = import_helper.import_module('_testinternalcapi')
+        getitem = _testinternalcapi.dict_getitem_knownhash
+
+        for size in (33, 47, 48, 49, 63, 64, 65):
+            key = 'a' * size
+            d = {key: 1}
+            key_hash = hash(key)
+            for pos in range(size):
+                with self.subTest(size=size, pos=pos):
+                    # Use the stored hash to exercise equality despite a
+                    # mismatch at this position.
+                    different = key[:pos] + 'z' + key[pos+1:]
+                    with self.assertRaises(KeyError):
+                        getitem(d, different, key_hash)
 
 
 from test import mapping_tests
